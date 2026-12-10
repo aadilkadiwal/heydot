@@ -28,6 +28,8 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
     /// From the whole command: `detail` is cut to 4000 characters.
     public let risk: String?
     public let receivedAt = Date()
+    /// When the hook stops waiting and Claude Code shows its own dialog instead (questions and plans only).
+    public let movesToTerminalAt: Date?
     /// The user's own word when that's what made it risky.
     public var customRule: String? {
         guard let r = risk, r.hasPrefix(Risk.customPrefix) else { return nil }
@@ -66,7 +68,8 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
             alwaysDirectories: kind == .permission ? directories(p["permission_suggestions"]) : [],
             permissionMode: p["permission_mode"] as? String,
             questions: questions,
-            risk: risk
+            risk: risk,
+            movesToTerminalAt: (o["wait"] as? NSNumber).map { Date().addingTimeInterval($0.doubleValue) }
         )
     }
 
@@ -168,6 +171,15 @@ public enum Risk {
     static let customPrefix = "matches your rule “"
     public static var custom: [String] {
         (UserDefaults.standard.stringArray(forKey: customKey) ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Also written for scripts/hook.py, which makes Claude Code ask before any command containing one,
+    /// even one it would have run without asking.
+    public static func saveCustom(_ words: [String], paths: ClaudePaths = ClaudePaths()) {
+        UserDefaults.standard.set(words, forKey: customKey)
+        let clean = words.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        try? FileManager.default.createDirectory(at: paths.appDir, withIntermediateDirectories: true)
+        try? JSONSerialization.data(withJSONObject: clean).write(to: paths.appDir.appendingPathComponent("risky-words.json"), options: .atomic)
     }
 
     public static func of(command: String, custom: [String] = Risk.custom) -> String? {

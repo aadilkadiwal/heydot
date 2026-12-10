@@ -1142,7 +1142,7 @@ struct NewSessionPanel: View {
                 Toggle(isOn: $worktree) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Work in a new worktree")
-                        Text(worktree ? "New worktree: \(Fmt.folderTitle(folder))/\(name.isEmpty ? "named by Claude" : ClaudeCLI.ShellLine.slug(name))"
+                        Text(worktree ? "\(name.isEmpty ? "A new branch" : "Branch worktree-\(ClaudeCLI.ShellLine.slug(name))") in \(Fmt.folderTitle(folder))/.claude/worktrees"
                                       : "Its own branch and folder, away from your checkout")
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }

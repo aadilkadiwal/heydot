@@ -59,12 +59,26 @@ struct ApprovalCard: View {
                 Text(word.uppercased()).font(.system(size: 11, weight: .bold)).tracking(0.6).foregroundStyle(outcome == nil ? (risk == nil ? Tone.warnText : Tone.riskText) : tint)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    let m = Int(ctx.date.timeIntervalSince(request.receivedAt) / 60)
-                    Text(m < 1 ? "now" : Fmt.span(Double(m) * 60)).font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(1).fixedSize()
+                if let end = request.movesToTerminalAt, outcome == nil {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let left = max(0, Int(end.timeIntervalSince(ctx.date).rounded(.up)))
+                        Text("\(left / 60):\(String(format: "%02d", left % 60))").font(.subheadline.monospacedDigit())
+                            .foregroundStyle(left <= 15 ? Tone.warnText : .secondary).lineLimit(1).fixedSize()
+                            .help("Answer here within this time, or it moves to the terminal")
+                            .accessibilityLabel("\(left) seconds left to answer here")
+                    }
+                } else {
+                    TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                        let m = Int(ctx.date.timeIntervalSince(request.receivedAt) / 60)
+                        Text(m < 1 ? "now" : Fmt.span(Double(m) * 60)).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
+                    }
                 }
-                IconButton(symbol: "terminal", help: "Answer in the terminal") { model.openSession(id: request.sessionId) }
+                IconButton(symbol: "terminal", help: "Answer in the terminal") {
+                    // Claude Code shows its own prompt only once a holding hook lets go.
+                    if request.movesToTerminalAt != nil { model.answer(request.id, .terminal) }
+                    model.openSession(id: request.sessionId)
+                }
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
             }
             VStack(alignment: .leading, spacing: 2) {

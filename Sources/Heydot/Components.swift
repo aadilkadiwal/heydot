@@ -366,11 +366,8 @@ struct ConfirmRow: View {
             Text(message).fixedSize(horizontal: false, vertical: true).frame(minWidth: 160, alignment: .leading)
             Spacer()
             Button("Cancel", action: cancel)
-            if destructive {
-                Button(confirmTitle, role: .destructive, action: confirm)
-            } else {
-                Button(confirmTitle, action: confirm).keyboardShortcut(.defaultAction)
-            }
+            // Return confirms either way: the row only shows after a deliberate click or ⌘. on that session.
+            Button(confirmTitle, role: destructive ? .destructive : nil, action: confirm).keyboardShortcut(.defaultAction)
         }
     }
 }
