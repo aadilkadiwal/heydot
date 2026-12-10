@@ -114,6 +114,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
         let ids = Set(new.map(\.sessionId))
         busySince = busySince.filter { ids.contains($0.key) }
+        // Window closed or Claude quit while waiting: the prompt it waited on is gone too.
+        let alive = Set(new.filter { !$0.isLeftover }.map(\.sessionId))
+        for s in old where !alive.contains(s.sessionId) { clear("wait-\(s.sessionId)") }
+        held.removeAll { $0.alert.id.hasPrefix("wait-") && $0.sessionId.map(alive.contains) == false }
     }
 
     /// "Needs you: <reason>" when Claude gave one; nil otherwise, since the eyebrow already says it's waiting.

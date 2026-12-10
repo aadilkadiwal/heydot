@@ -106,7 +106,7 @@ struct DetailsView: View {
             // No menu bar in a menu bar app, so the usual shortcuts live here.
             Group {
                 Button("") { if current != .waiting { tab = DetailsTab.sessions.rawValue }; searchFocused = true }.keyboardShortcut("f")
-                Button("") { openSettings(); NSApp.activate(ignoringOtherApps: true) }.keyboardShortcut(",")
+                Button("") { openSettings(); StatusMenu.bringForward("Settings") }.keyboardShortcut(",")
             }
             .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
@@ -153,7 +153,7 @@ struct DetailsView: View {
             Button {
                 UserDefaults.standard.set(SettingsPage.health.rawValue, forKey: SettingsPage.key)
                 openSettings()
-                NSApp.activate(ignoringOtherApps: true)
+                StatusMenu.bringForward("Settings")
             } label: {
                 Label("Hooks need repair", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(Tone.warnText)

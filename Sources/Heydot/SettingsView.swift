@@ -86,7 +86,7 @@ struct SettingsView: View {
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
         .onAppear { updater.check() }
-        .onChange(of: riskyWords) { UserDefaults.standard.set(riskyWords, forKey: Risk.customKey) }
+        .onChange(of: riskyWords) { Risk.saveCustom(riskyWords) }
         .task { await model.checkHealth() }
         .task { await model.refreshStorage() }
     }
@@ -159,7 +159,7 @@ struct SettingsView: View {
                 Button("Add", action: addWord).disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         } header: { Text("Also treat as risky") } footer: {
-            Note("Any command containing one of these is marked risky: it always needs a click and can't be always allowed. Heydot already flags deletes, force pushes, secrets, publishing, deploys and uploads.")
+            Note("Claude Code always asks before running a command that contains one of these, even one it would otherwise run on its own. It needs a click and can't be always allowed. Heydot already flags deletes, force pushes, secrets, publishing, deploys and uploads.")
         }
 
         if !model.allowedRules.isEmpty {

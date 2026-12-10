@@ -4,7 +4,7 @@ import Foundation
 /// so a Claude Code update that changes a file turns off one feature with a plain message instead of failing quietly.
 public enum Compatibility {
     /// The newest Claude Code release this version of Heydot was checked against. Bump it after checking a new one.
-    public static let tested = "2.1.332"
+    public static let tested = "2.1.335"
 
     public struct Check: Identifiable, Equatable, Sendable {
         public let id: String
@@ -19,9 +19,11 @@ public enum Compatibility {
         output.split(whereSeparator: \.isWhitespace).first.map(String.init).flatMap { $0.first?.isNumber == true ? $0 : nil }
     }
 
+    /// Only a new minor or major release counts: Claude Code ships patch releases every few days, and the
+    /// file checks below catch a patch that breaks something.
     public static func isNewer(_ v: String, than base: String = tested) -> Bool {
-        // "2.1.332-beta.1" is a build of 2.1.332, not a newer version.
-        String(v.prefix { $0 != "-" }).compare(base, options: .numeric) == .orderedDescending
+        let release = { (s: String) in s.prefix { $0 != "-" }.split(separator: ".").prefix(2).joined(separator: ".") }
+        return release(v).compare(release(base), options: .numeric) == .orderedDescending
     }
 
     public static func checks(_ paths: ClaudePaths) -> [Check] {

@@ -77,12 +77,12 @@ struct BarLabel: View {
                 StatusMenu.close()
                 UserDefaults.standard.set(tab.rawValue, forKey: "detailsTab")
                 openWindow(id: "details")
-                NSApp.activate(ignoringOtherApps: true)
+                StatusMenu.bringForward("details")
             }
             model.showSettings = { [openSettings] in
                 StatusMenu.close()
                 openSettings()
-                NSApp.activate(ignoringOtherApps: true)
+                StatusMenu.bringForward("Settings")
             }
         }
     }
@@ -90,6 +90,17 @@ struct BarLabel: View {
 
 @MainActor
 enum StatusMenu {
+    /// The menu never activates Heydot, and macOS 14 may turn down a later activate(), which left an
+    /// already-open window behind other apps. Ordering the window itself front works either way.
+    static func bringForward(_ id: String) {
+        NSApp.activate()
+        DispatchQueue.main.async {
+            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(id) == true && $0.isVisible }) else { return }
+            w.orderFrontRegardless()
+            w.makeKey()
+        }
+    }
+
     private static var item: NSStatusItem?
     private static var label: Host<BarLabel>?
     private static var panel: MenuPanel?

@@ -226,6 +226,7 @@ final class AppModel {
         menuHotkeyFailed = !hotkeys.setMenuKey(MenuHotkey.current)
         UserDefaults.standard.register(defaults: [Self.approvalsKey: true, Self.statusKey: true])
         allowedRules = AllowedRule.load(paths)
+        Risk.saveCustom(UserDefaults.standard.stringArray(forKey: Risk.customKey) ?? [], paths: paths)
         setApprovals(UserDefaults.standard.bool(forKey: Self.approvalsKey))
         watch(paths.sessionsDir)
         watch(paths.appDir)
@@ -1233,7 +1234,7 @@ final class AppModel {
         case .allowDirectories: "Allowed \(r.directoryLabel ?? "the folder") for the session"
         case .deny: "Denied"
         case .denyWith(let why): "Denied: \(why)"
-        case .answers(let a): a.values.joined(separator: "; ")
+        case .answers(let a): r.questions.compactMap { a[$0.question] }.joined(separator: "; ")
         case .terminal: "Answered in the terminal"
         }
         let asked = r.kind == .question ? r.questions.map(\.question).joined(separator: " / ") : r.kind == .plan ? "Plan" : r.detail
@@ -1355,9 +1356,10 @@ final class AppModel {
     /// no longer says it's waiting, the prompt is gone. The 3 s grace covers a pid file that hasn't
     /// caught up with a brand-new prompt yet. Questions and plans are held back by the PreToolUse hook
     /// before the terminal shows them, so the session never reads as waiting; their hook times out instead.
+    /// So are risky-word prompts in auto mode (movesToTerminalAt set).
     private func dropAnsweredElsewhere() {
         let waiting = Dictionary(live.map { ($0.sessionId, $0.state == .blocked) }, uniquingKeysWith: { a, _ in a })
-        for r in approvals where r.kind == .permission && waiting[r.sessionId] == false && Date().timeIntervalSince(r.receivedAt) > 3 {
+        for r in approvals where r.kind == .permission && r.movesToTerminalAt == nil && waiting[r.sessionId] == false && Date().timeIntervalSince(r.receivedAt) > 3 {
             answer(r.id, .terminal)
         }
     }
@@ -1441,7 +1443,8 @@ enum Fmt {
     static func folderTitle(_ path: String) -> String { path == home ? "Home" : folderName(path) }
 
     static func place(_ cwd: String, branch: String?, name: String, grouped: Bool = false) -> String? {
-        let folder = folderTitle(cwd)
+        // A worktree's own folder is named after its branch, which shows anyway; the project says more.
+        let folder = folderTitle(cwd.range(of: "/.claude/worktrees/").map { String(cwd[..<$0.lowerBound]) } ?? cwd)
         let showFolder = !grouped && !folder.isEmpty && !name.localizedCaseInsensitiveContains(folder)
         let parts = [showFolder ? folder : nil, branch.flatMap { $0 == "main" || $0 == "master" ? nil : $0 }].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

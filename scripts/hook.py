@@ -3,6 +3,7 @@
 
     hook.py permission                   PermissionRequest: answer from Heydot
     hook.py question                     PreToolUse for AskUserQuestion|ExitPlanMode
+    hook.py guard                        PreToolUse for Bash: your risky words always ask
     hook.py event <Event>                activity for the session list (fire and forget)
     hook.py install | uninstall | check  manage these hooks in ~/.claude/settings.json
 
@@ -21,10 +22,13 @@ HOME = os.path.expanduser("~")
 DATA = os.path.join(HOME, ".claude", "heydot")
 SOCKET = os.path.join(DATA, "approvals.sock")
 HOOK = os.path.join(DATA, "hook.py")
-# Must stay under the hook timeouts written below (600 and 70).
+# Heydot keeps Settings' risky words here so they apply even when Heydot isn't running.
+RISKY = os.path.join(DATA, "risky-words.json")
+# Must stay under the hook timeouts written below (600 and QUESTION_WAIT + 10).
 WAIT = 590
-# A PreToolUse hook holds back Claude Code's own question or plan dialog while it waits, so keep it short.
-QUESTION_WAIT = 60
+# A PreToolUse hook holds back Claude Code's own question or plan dialog while it waits. Long enough to
+# read a plan; the card counts down and its terminal button lets go at once.
+QUESTION_WAIT = 120
 
 CLAUDE_SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 
@@ -47,9 +51,14 @@ def send(message, wait=0):
         return None
 
 
-def ask(kind, payload):
-    return send({"kind": kind, "pid": os.getppid(), "payload": payload},
-                wait=WAIT if kind == "permission" else QUESTION_WAIT)
+def ask(kind, payload, held=False):
+    # Held: Claude Code shows nothing while we wait, so the wait is short and Heydot counts it down.
+    held = held or kind != "permission"
+    wait = QUESTION_WAIT if held else WAIT
+    message = {"kind": kind, "pid": os.getppid(), "payload": payload}
+    if held:
+        message["wait"] = wait
+    return send(message, wait=wait)
 
 
 def out(event, body):
@@ -103,6 +112,34 @@ def question(payload):
         if isinstance(answers, dict) and asked and all(isinstance(answers.get(q), str) and answers.get(q) for q in asked):
             out("PreToolUse", {"permissionDecision": "allow",
                                "updatedInput": dict(tool_input, answers={q: answers[q] for q in asked})})
+
+
+def guard(payload):
+    command = (payload.get("tool_input") or {}).get("command")
+    if not isinstance(command, str):
+        return
+    try:
+        with open(RISKY) as f:
+            words = json.load(f)
+    except Exception:
+        return
+    hit = next((w.strip() for w in words if isinstance(w, str) and w.strip() and w.strip().lower() in command.lower()), None)
+    if not hit:
+        return
+    # Auto and bypass modes settle an "ask" without showing a prompt, so Heydot asks you here instead.
+    if payload.get("permission_mode") in ("auto", "bypassPermissions"):
+        reply = ask("permission", payload, held=True) or {}
+        if reply.get("decision") == "allow":
+            out("PreToolUse", {"permissionDecision": "allow"})
+            return
+        if reply.get("decision") == "deny":
+            message = reply.get("message")
+            out("PreToolUse", {"permissionDecision": "deny",
+                               "permissionDecisionReason": message if isinstance(message, str) and message.strip() else "Denied from Heydot"})
+            return
+    # "ask" beats allow rules and read-only auto-approval, so the prompt (and Heydot's card) shows.
+    out("PreToolUse", {"permissionDecision": "ask",
+                       "permissionDecisionReason": "Contains \u201c%s\u201d, a word you marked risky in Heydot" % hit})
 
 
 def event(name, payload):
@@ -177,6 +214,7 @@ def claude_hooks():
     return dict(activity,
                 PermissionRequest=[group(cmd("permission"))],
                 PreToolUse=[group(cmd("question"), matcher="AskUserQuestion|ExitPlanMode", timeout=QUESTION_WAIT + 10),
+                            group(cmd("guard"), matcher="Bash", timeout=QUESTION_WAIT + 10),
                             group(cmd("event", "PreToolUse"), timeout=10, run_async=True)])
 
 
@@ -255,6 +293,8 @@ def main():
         permission(payload)
     elif kind == "question":
         question(payload)
+    elif kind == "guard":
+        guard(payload)
     elif kind == "event" and len(args) > 1:
         event(args[1], payload)
 
