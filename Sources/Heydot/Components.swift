@@ -304,26 +304,23 @@ struct ActivityLine: View {
     }
 
     @ViewBuilder private func line(_ s: LiveSession, status: String, tint: Color, timed: Bool) -> some View {
-        // The folder gives way first, so the status and its timer stay readable.
+        // A long tool detail (a Bash command) gives way first; the folder, up to a cap, and the timer stay readable.
         HStack(spacing: 0) {
             if let prefix {
                 Text(prefix).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 170, alignment: .leading).fixedSize().layoutPriority(2)
             }
             if !status.isEmpty || timed {
                 let lead = prefix == nil ? "" : " · "
-                Group {
-                    if let since = model.busySince[s.sessionId], s.state == .busy {
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                            let t = max(0, Int(ctx.date.timeIntervalSince(since)))
-                            Text("\(lead)\(status.isEmpty ? "" : status + " ")\(t / 60):\(String(format: "%02d", t % 60))")
-                                .accessibilityLabel("working for \(t / 60) minutes \(t % 60) seconds")
-                        }
-                    } else {
-                        Text(lead + status)
+                Text(lead + status).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
+                if let since = model.busySince[s.sessionId], s.state == .busy {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let t = max(0, Int(ctx.date.timeIntervalSince(since)))
+                        Text("\(status.isEmpty ? "" : " ")\(t / 60):\(String(format: "%02d", t % 60))")
+                            .accessibilityLabel("working for \(t / 60) minutes \(t % 60) seconds")
                     }
+                    .foregroundStyle(tint).fixedSize().layoutPriority(3)
                 }
-                .foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
-                .layoutPriority(1)
             }
         }
         .font(.subheadline)
