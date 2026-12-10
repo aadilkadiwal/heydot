@@ -57,7 +57,11 @@ public final class HistoryScanner: @unchecked Sendable {
             }
         }
         cache = fresh
-        return out.sorted { $0.lastActive > $1.lastActive }
+        // A moved or renamed project can leave the same session in two project folders: the conversation in one, and a few
+        // state lines Claude Code wrote under the old path in the other. The bigger copy holds the conversation.
+        var best: [String: HistorySession] = [:]
+        for s in out where s.bytes > best[s.sessionId]?.bytes ?? -1 { best[s.sessionId] = s }
+        return best.values.sorted { $0.lastActive > $1.lastActive }
     }
 
     /// Claude Code names a project's folder after its path with "/" turned into "-", so "agent-deck" can't be told

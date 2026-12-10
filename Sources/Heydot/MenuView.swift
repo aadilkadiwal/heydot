@@ -667,22 +667,22 @@ struct MenuView: View {
                 .help(s.cwd)
                 .accessibilityElement(children: .contain)
                 Spacer(minLength: 4)
-                ZStack(alignment: .trailing) {
-                    HStack(spacing: 4) {
-                        if let context { ContextBar(reading: context) }
-                        Image(systemName: "ellipsis").foregroundStyle(.tertiary).frame(width: 20, height: 24)
-                    }
-                    .opacity(showButtons ? 0 : 1)
-                    .accessibilityHidden(showButtons)
-                    HStack(spacing: 2) {
-                        if model.live.count == 1, let context { ContextBar(reading: context).padding(.trailing, 4) }
-                        rowButtons(s)
-                    }
-                        .opacity(busy ? 0.3 : showButtons ? 1 : 0)
+                // Hidden buttons take no room, so the title isn't cut short for space only hover uses.
+                Group {
+                    if showButtons {
+                        HStack(spacing: 2) {
+                            if model.live.count == 1, let context { ContextBar(reading: context).padding(.trailing, 4) }
+                            rowButtons(s)
+                        }
+                        .opacity(busy ? 0.3 : 1)
                         .disabled(busy)
-                        .allowsHitTesting(showButtons)
-                        .accessibilityHidden(!showButtons)
                         .overlay { if busy { ProgressView().controlSize(.small).transition(.opacity) } }
+                    } else {
+                        HStack(spacing: 4) {
+                            if let context { ContextBar(reading: context) }
+                            Image(systemName: "ellipsis").foregroundStyle(.tertiary).frame(width: 20, height: 24)
+                        }
+                    }
                 }
                 .animation(Motion.fast(reduceMotion), value: showButtons)
                 .animation(Motion.fast(reduceMotion), value: busy)
