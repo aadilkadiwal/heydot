@@ -14,12 +14,22 @@ enum Motion {
 }
 
 enum SessionColor {
-    // No purples, so a session is never mistaken for the brand violet.
-    private static let palette: [Color] = [.teal, .pink, .indigo, .cyan, Tone.adaptive(light: (0.39, 0.45, 0.55), dark: (0.58, 0.64, 0.74))]
+    // No purples, so a session is never mistaken for the brand violet; no two neighbours in hue (teal and cyan were).
+    private static let palette: [Color] = [.teal, .pink, .indigo, .brown, .yellow, Tone.adaptive(light: (0.39, 0.45, 0.55), dark: (0.58, 0.64, 0.74))]
 
-    static func of(_ sessionId: String) -> Color {
-        // String.hashValue changes every launch; this doesn't.
-        palette[sessionId.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFF } % palette.count]
+    // String.hashValue changes every launch; this doesn't.
+    private static func slot(_ sessionId: String) -> Int { sessionId.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFF } % palette.count }
+
+    /// Each session keeps its own colour where it can; one that would share a colour shown beside it takes the next free one.
+    static func of(_ ids: [String]) -> [String: Color] {
+        var used = Set<Int>(), out: [String: Color] = [:]
+        for id in ids.sorted() {
+            var i = slot(id)
+            for step in 0..<palette.count where !used.contains((slot(id) + step) % palette.count) { i = (slot(id) + step) % palette.count; break }
+            used.insert(i)
+            out[id] = palette[i]
+        }
+        return out
     }
 }
 

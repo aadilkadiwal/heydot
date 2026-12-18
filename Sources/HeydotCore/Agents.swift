@@ -9,6 +9,8 @@ public struct AgentEvent: Sendable {
     public let toolSummary: String?
     public let subagentId: String?
     public let permissionMode: String?
+    /// What was picked, when the event is a question answered (in the terminal or here).
+    public let answers: [String: String]?
 
     static func parse(_ o: [String: Any]) -> AgentEvent? {
         guard let name = o["event"] as? String, let p = o["payload"] as? [String: Any],
@@ -18,7 +20,8 @@ public struct AgentEvent: Sendable {
             name: name, sessionId: sid,
             cwd: p["cwd"] as? String ?? "", pid: (o["pid"] as? NSNumber)?.int32Value,
             toolName: tool, toolSummary: tool.map { ApprovalRequest.summary(tool: $0, input: p["tool_input"] as? [String: Any] ?? [:]) },
-            subagentId: p["agent_id"] as? String, permissionMode: p["permission_mode"] as? String)
+            subagentId: p["agent_id"] as? String, permissionMode: p["permission_mode"] as? String,
+            answers: (p["tool_response"] as? [String: Any])?["answers"] as? [String: String])
     }
 }
 

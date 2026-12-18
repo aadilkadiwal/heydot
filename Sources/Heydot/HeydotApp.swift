@@ -76,11 +76,14 @@ struct BarLabel: View {
             model.showDetails = { [openWindow] tab in
                 StatusMenu.close()
                 UserDefaults.standard.set(tab.rawValue, forKey: "detailsTab")
+                // openWindow activates Heydot: an open window comes to your desktop instead of taking you to its own.
+                StatusMenu.followYou("details")
                 openWindow(id: "details")
                 StatusMenu.bringForward("details")
             }
             model.showSettings = { [openSettings] in
                 StatusMenu.close()
+                StatusMenu.followYou("Settings")
                 openSettings()
                 StatusMenu.bringForward("Settings")
             }
@@ -90,15 +93,43 @@ struct BarLabel: View {
 
 @MainActor
 enum StatusMenu {
+    /// An open window comes to the desktop you're on. A full-screen app's desktop can't take it, and asking left it
+    /// out of sight with nothing happening, so from there you're taken to the window's desktop instead.
+    static func followYou(_ id: String) {
+        let follow = !fullScreenInFront
+        for w in NSApp.windows where w.identifier?.rawValue.contains(id) == true {
+            if follow { w.collectionBehavior.insert(.moveToActiveSpace) } else { w.collectionBehavior.remove(.moveToActiveSpace) }
+        }
+    }
+
+    /// The app in front has a window covering the whole screen: it's in full screen, on a desktop of its own.
+    private static var fullScreenInFront: Bool {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let screen = NSScreen.main,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        return list.contains { w in
+            (w[kCGWindowOwnerPID as String] as? Int32) == pid && (w[kCGWindowLayer as String] as? Int) == 0
+                && (w[kCGWindowBounds as String]).flatMap { CGRect(dictionaryRepresentation: $0 as! CFDictionary) }?.size == screen.frame.size
+        }
+    }
+
     /// The menu never activates Heydot, and macOS 14 may turn down a later activate(), which left an
     /// already-open window behind other apps. Ordering the window itself front works either way.
     static func bringForward(_ id: String) {
-        NSApp.activate()
         DispatchQueue.main.async {
-            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(id) == true && $0.isVisible }) else { return }
+            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(id) == true && $0.isVisible }) else { activate(); return }
+            followYou(id)
             w.orderFrontRegardless()
             w.makeKey()
+            activate()
         }
+    }
+
+    /// The menu panel never activates Heydot, so without this keys and the first click go to the app you came from.
+    /// macOS can turn down activate() from an app that isn't active; the older call still wins it here.
+    static func activate() {
+        NSApp.activate()
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
     }
 
     private static var item: NSStatusItem?

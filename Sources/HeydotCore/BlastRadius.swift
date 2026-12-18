@@ -23,7 +23,26 @@ public enum BlastRadius {
             let names = (end.map { Array(args[..<$0]) } ?? args).filter { !$0.hasPrefix("-") } + (end.map { Array(args[($0 + 1)...]) } ?? [])
             return deletes(withoutRedirects(names), cwd: cwd)
         }
-        return nil
+        return onlyReads(command) ? "Changes no files: it only reads or prints." : nil
+    }
+
+    /// "0 KB", never the formatter's "Zero KB".
+    public static func size(_ bytes: Int64) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false
+        return f.string(fromByteCount: bytes)
+    }
+
+    // Commands that only read or print. With no redirect or substitution, a line made only of these changes nothing.
+    private static let readOnly: Set<String> = ["echo", "printf", "pwd", "ls", "cat", "head", "tail", "wc", "date", "whoami",
+                                                "which", "true", "grep", "rg", "find", "stat", "file", "du", "df", "env", "printenv"]
+
+    private static func onlyReads(_ command: String) -> Bool {
+        guard !command.contains(where: { ">`".contains($0) }), !command.contains("$("), !command.contains("-delete"),
+              !command.contains("-exec") else { return false }
+        let segs = segments(command)
+        return !segs.isEmpty && segs.allSatisfy { seg in tokens(seg).first.map { readOnly.contains(($0 as NSString).lastPathComponent) } ?? false }
     }
 
     private static let prefixes: Set<String> = ["sudo", "env", "nohup", "command", "time", "nice", "exec", "xargs"]
@@ -37,7 +56,7 @@ public enum BlastRadius {
         if existing.isEmpty { return "Nothing there yet, so it deletes nothing right now." }
         var files = 0, bytes: Int64 = 0, capped = false
         for p in existing { count(p, &files, &bytes, &capped) }
-        let amount = "\(capped ? "over " : "")\(files.formatted()) \(files == 1 ? "file" : "files") (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))"
+        let amount = "\(capped ? "over " : "")\(files.formatted()) \(files == 1 ? "file" : "files") (\(size(bytes)))"
         var parts = ["Deletes \(amount)" + (outside.isEmpty ? " inside this project." : ".")]
         if !outside.isEmpty {
             parts.append("Outside this project: \(outside.prefix(3).map(short).joined(separator: ", ")).")

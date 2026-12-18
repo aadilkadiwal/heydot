@@ -82,7 +82,7 @@ struct StartSessionIntent: AppIntent {
         let path = (folder as NSString).expandingTildeInPath
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else { throw Intents.Failure.noFolder(folder) }
-        if phone { model.newOnPhone(folder: path, name: "", prompt: prompt ?? "") } else { model.newInTerminal(folder: path, name: "", prompt: prompt ?? "") }
+        if phone { await model.newOnPhone(folder: path, name: "", prompt: prompt ?? "") } else { model.newInTerminal(folder: path, name: "", prompt: prompt ?? "") }
         return .result()
     }
 }

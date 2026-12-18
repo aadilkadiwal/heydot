@@ -28,7 +28,7 @@ struct Away: Equatable {
     var short: String? {
         guard let counts else { return nil }
         let mins = Int(Date().timeIntervalSince(since) / 60)
-        return (mins >= 1 ? "\(Fmt.span(Double(mins) * 60)) away · " : "Just now · ") + counts
+        return (mins >= 1 ? "In the last \(Fmt.span(Double(mins) * 60)): " : "Just now: ") + counts
     }
 
     var line: String? {
@@ -75,7 +75,7 @@ struct Banner: Identifiable, Equatable {
     var actionTitle: String?
     var action: (@MainActor () -> Void)?
     /// Something to undo stays half a minute; the countdown pauses while the pointer is on it or the menu is closed.
-    var lifetime: Double { action != nil ? 30 : hint ? 8 : 4 }
+    var lifetime: Double { action != nil ? 30 : isError && !hint ? 15 : hint ? 8 : 4 }
     static func == (a: Banner, b: Banner) -> Bool { a.id == b.id }
 }
 
@@ -90,9 +90,14 @@ final class AppModel {
     private(set) var working: Set<String> = []
     private(set) var typingBlockers: [String: String] = [:]
     var banner: Banner? {
-        // Kept for Report a problem: what went wrong in this run, newest last.
-        didSet { if let b = banner, b.isError, !b.hint, b != oldValue { recentErrors = Array((recentErrors + ["\(Fmt.clock(Date())) \(b.text)"]).suffix(20)) } }
+        didSet {
+            // Kept for Report a problem: what went wrong in this run, newest last.
+            if let b = banner, b.isError, !b.hint, b != oldValue { recentErrors = Array((recentErrors + ["\(Fmt.clock(Date())) \(b.text)"]).suffix(20)) }
+            if banner != oldValue { bannerFromSettings = NSApp.keyWindow?.identifier?.rawValue.contains("Settings") == true }
+        }
     }
+    /// Settings shows only the banners its own buttons raised.
+    private(set) var bannerFromSettings = false
     private(set) var retentionDays: Int
     private(set) var storage: StorageSummary?
     private(set) var approvals: [ApprovalRequest] = []
@@ -118,8 +123,11 @@ final class AppModel {
     private(set) var health: [String: Any]?
     private(set) var notificationsOff = false
     private(set) var log: [LogEntry] = []
-    /// Each session's permission mode as its hooks last reported it.
-    private(set) var modes: [String: String] = [:]
+    /// Each session's permission mode as its hooks last reported it. Kept across restarts: a transcript records a
+    /// mode change only at the next prompt.
+    private(set) var modes: [String: String] = UserDefaults.standard.dictionary(forKey: AppModel.modesKey) as? [String: String] ?? [:] {
+        didSet { if modes != oldValue { UserDefaults.standard.set(modes, forKey: Self.modesKey) } }
+    }
     /// Conversations that ended in /clear: the session carried on under a new id with the same name.
     private(set) var beforeClear = Set<String>()
     private(set) var deletedItems: [DeletedItem] = []
@@ -186,6 +194,12 @@ final class AppModel {
     private var lastStatusCheck = Date.distantPast
     private var reminded = Set<String>()
     private var blockedSince: [String: Date] = [:]
+    /// What a waiting session asks about, read when the wait starts: from its last tool event, else its transcript.
+    private var blockedWhat: [String: (tool: String, detail: String)] = [:]
+    /// The last moment each session had a card: a wait that had one is logged with the card's answer, not again as a wait.
+    private var cardSeen: [String: Date] = [:]
+    /// Cards that went back to the terminal, logged once the session shows what was answered there.
+    private var terminalPending: [(request: ApprovalRequest, at: Date)] = []
     private let activityLog: ActivityLog
     private let recentlyDeleted: RecentlyDeleted
     private var lastLooked = Date()
@@ -198,6 +212,7 @@ final class AppModel {
     private var testProcess: Task<Void, Never>?
     @ObservationIgnored private(set) var recentErrors: [String] = []
     static let testSessionId = "heydot-setup-test"
+    static let modesKey = "sessionModes"
     static let answeredHereKey = "answeredFromHeydot"
     static let keepAwakeKey = "keepAwake", statusKey = "checkServiceStatus"
     static let keepAwakeTitle = "Keep the Mac awake while Claude works"
@@ -261,12 +276,15 @@ final class AppModel {
     /// Ticks are 3 s apart. With nothing running, or the screen off, every fifth is enough: the folder watchers and the
     /// hook bring news in between. On battery or in Low Power Mode, every third unless a window is open.
     private var tickStride: Int {
-        if isQuiet || Power.shared.screenOff { return 5 }
+        // With the screen off, a session that's working or waiting still gets every tick, so short waits are seen.
+        if isQuiet || Power.shared.screenOff && !live.contains(where: { $0.state != .idle && !$0.isLeftover }) { return 5 }
         return Power.shared.saving && !menuOpen && !detailsOpen ? 3 : 1
     }
 
     var liveIds: Set<String> { Set(live.map(\.sessionId)) }
-    var closed: [HistorySession] { history.filter { !liveIds.contains($0.sessionId) } }
+    /// Closed sessions worth listing: one holding only a /clear is left out (Clean up still finds it).
+    var closed: [HistorySession] { closedAll.filter { !$0.isClearOnly } }
+    var closedAll: [HistorySession] { history.filter { !liveIds.contains($0.sessionId) } }
     var shownPercent: Double? { [usage?.fiveHour?.percent(), usage?.weekly?.percent()].compactMap { $0 }.max() }
 
     var needsYou: Bool { live.contains { $0.state == .blocked && !$0.isLeftover } }
@@ -316,7 +334,7 @@ final class AppModel {
         if waiting > 0 { parts.append("\(waiting) waiting for you") }
         return parts.joined(separator: " · ")
     }
-    var emptySessions: [HistorySession] { closed.filter(\.isEmpty) }
+    var emptySessions: [HistorySession] { closedAll.filter(\.isEmpty) }
     var duplicateNames: Set<String> {
         var seen = Set<String>(), dupes = Set<String>()
         for h in history where !seen.insert(h.name).inserted { dupes.insert(h.name) }
@@ -459,7 +477,18 @@ final class AppModel {
             lastAgentsFetch = Date()
             lastAgents = await cli.listAgentsJSON()
         }
-        let next = LiveSessions.load(paths, agentsJSON: lastAgents).sorted { $0.startedAt > $1.startedAt }
+        // A question, plan or risky-word card holds Claude Code's own dialog back, so the session reports itself working
+        // while it waits for you. Once it moves to the terminal, it's waiting there until a tool event says otherwise.
+        let held = Set(approvals.filter { $0.movesToTerminalAt != nil && outcomes[$0.id] == nil }.map(\.sessionId))
+        let inTerminal = Set(terminalPending.map(\.request).filter { $0.kind != .permission }.map(\.sessionId))
+        let next = LiveSessions.load(paths, agentsJSON: lastAgents).map { s -> LiveSession in
+            guard s.state == .busy, held.contains(s.sessionId) || inTerminal.contains(s.sessionId) else { return s }
+            var s = s
+            s.state = .blocked
+            s.waitingFor = held.contains(s.sessionId) ? "your answer" : "your answer in the terminal"
+            return s
+        }.sorted { $0.startedAt > $1.startedAt }
+        for sid in held { cardSeen[sid] = Date() }
         // A session working in a terminal here gets the account's numbers with each reply, on its status line.
         if next.contains(where: { $0.state == .busy && $0.kind == .interactive }) { lastBusyHere = Date() }
         if next != live {
@@ -475,20 +504,28 @@ final class AppModel {
             busySince = Dictionary(next.filter { $0.state != .idle }.map { ($0.sessionId, busySince[$0.sessionId] ?? now) }, uniquingKeysWith: { a, _ in a })
             let blocked = Dictionary(next.filter { $0.state == .blocked && !$0.isLeftover }
                 .map { ($0.sessionId, blockedSince[$0.sessionId] ?? now) }, uniquingKeysWith: { a, _ in a })
-            // A wait with no card (questions in the terminal, prompts while answering here is off) still kept Claude waiting.
-            let carded = Set(approvals.map(\.sessionId))
-            for (sid, since) in blockedSince where blocked[sid] == nil && !carded.contains(sid) && now.timeIntervalSince(since) >= 3 {
-                let s = before[sid]
+            // A wait with no card (answering here is off, or a prompt Heydot can't answer) still kept Claude waiting.
+            for sid in Set(approvals.map(\.sessionId)) { cardSeen[sid] = now }
+            for (sid, since) in blockedSince where blocked[sid] == nil {
+                defer { blockedWhat[sid] = nil }
+                guard cardSeen[sid].map({ $0 < since.addingTimeInterval(-3) }) ?? true, now.timeIntervalSince(since) >= 3 else { continue }
+                let s = before[sid], what = blockedWhat[sid]
                 record(LogEntry(kind: .wait, since: since, sessionId: sid, name: s.map(displayName) ?? "", cwd: s?.cwd ?? "",
-                                asked: s?.waitingFor, answer: "Answered in the terminal", via: .terminal))
+                                tool: what?.tool, asked: what.map { String($0.detail.prefix(300)) } ?? s?.waitingFor,
+                                answer: "Answered in the terminal", via: .terminal,
+                                risk: what.flatMap { $0.tool == "Bash" ? Risk.of(command: $0.detail) : nil }))
             }
+            for sid in blocked.keys where blockedSince[sid] == nil { snapshotWait(sid) }
             blockedSince = blocked
             live = next
             activity = activity.filter { id, _ in next.contains { $0.sessionId == id } }
             away = away.filter { id, _ in next.contains { $0.sessionId == id } }
-            modes = modes.filter { id, _ in next.contains { $0.sessionId == id } }
+            modes = modes.filter { id, _ in before[id] == nil || next.contains { $0.sessionId == id } }
             // The Done alert has taken this task's counts by now; the next task starts from zero.
             for s in next where s.state == .idle && before[s.sessionId].map({ $0.state != .idle }) == true { taskCounts[s.sessionId] = nil }
+            // Idle again with a card still owed to the terminal: it was turned down there.
+            for s in next where s.state == .idle { settleFromTranscript(s.sessionId) }
+            for (r, _) in terminalPending where !next.contains(where: { $0.sessionId == r.sessionId }) { settleFromTranscript(r.sessionId) }
             taskCounts = taskCounts.filter { id, _ in next.contains { $0.sessionId == id } }
             sendQueuedReplies()
             updateAwake()
@@ -741,6 +778,9 @@ final class AppModel {
             updateRecentFolders()
             let found = Self.clearedConversations(h)
             if found != beforeClear { beforeClear = found }
+            // Modes of sessions that ended while Heydot was closed.
+            let recent = Set(h.filter { $0.lastActive > Date().addingTimeInterval(-86400) }.map(\.sessionId))
+            modes = modes.filter { liveIds.contains($0.key) || recent.contains($0.key) }
         }
         if !historyLoaded {
             historyLoaded = true
@@ -786,23 +826,31 @@ final class AppModel {
 
     private func perform(_ id: String, success: String? = nil, undo: (@MainActor () -> Void)? = nil,
                          _ body: @escaping (ClaudeCLI) async throws -> Void) {
-        guard let cli else { return }
+        Task { await run(id, success: success, undo: undo, body) }
+    }
+
+    /// perform, awaited: true when it worked.
+    @discardableResult
+    private func run(_ id: String, success: String? = nil, undo: (@MainActor () -> Void)? = nil,
+                     _ body: @escaping (ClaudeCLI) async throws -> Void) async -> Bool {
+        guard let cli else { return false }
         working.insert(id)
-        Task {
-            defer { working.remove(id) }
-            do {
-                try await body(cli)
-                if let success { banner = Banner(text: success, actionTitle: undo == nil ? nil : "Undo", action: undo) }
-            } catch let ClaudeCLI.Failure.untrusted(folder) {
-                banner = Banner(text: ClaudeCLI.Failure.untrusted(folder: folder).errorDescription ?? "", isError: true,
-                                actionTitle: "Open in \(TerminalApp.current.title)") { [weak self] in
-                    self?.openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: ""))
-                }
-            } catch {
-                banner = Banner(text: error.localizedDescription, isError: true)
+        defer { working.remove(id) }
+        var ok = false
+        do {
+            try await body(cli)
+            ok = true
+            if let success { banner = Banner(text: success, actionTitle: undo == nil ? nil : "Undo", action: undo) }
+        } catch let ClaudeCLI.Failure.untrusted(folder) {
+            banner = Banner(text: ClaudeCLI.Failure.untrusted(folder: folder).errorDescription ?? "", isError: true,
+                            actionTitle: "Open in \(TerminalApp.current.title)") { [weak self] in
+                self?.openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: ""))
             }
-            await refresh(history: true)
+        } catch {
+            banner = Banner(text: error.localizedDescription, isError: true)
         }
+        await refresh(history: true)
+        return ok
     }
 
     func stop(_ s: LiveSession) {
@@ -869,8 +917,10 @@ final class AppModel {
         return h.name
     }
 
-    func newOnPhone(folder: String, name: String, worktree: Bool = false, prompt: String = "") {
-        perform("new", success: "Started a session in \(Fmt.folderTitle(folder))\(worktree ? ", in its own worktree" : ""). It's on your phone now.") {
+    /// False when it didn't start, so the form keeps what you typed.
+    @discardableResult
+    func newOnPhone(folder: String, name: String, worktree: Bool = false, prompt: String = "") async -> Bool {
+        await run("new", success: "Started a session in \(Fmt.folderTitle(folder))\(worktree ? ", in its own worktree" : ""). It's on your phone now.") {
             try await $0.newOnPhone(cwd: folder, name: name, worktree: worktree, prompt: prompt)
         }
     }
@@ -975,7 +1025,7 @@ final class AppModel {
         QueuedStart.save(queued)
         updateAwake()
         for q in due {
-            if q.phone { newOnPhone(folder: q.folder, name: q.name, worktree: q.worktree, prompt: q.prompt) }
+            if q.phone { Task { await newOnPhone(folder: q.folder, name: q.name, worktree: q.worktree, prompt: q.prompt) } }
             else { newInTerminal(folder: q.folder, name: q.name, worktree: q.worktree, prompt: q.prompt) }
         }
         notifier.queuedStarted(due.map { Fmt.folderTitle($0.folder) })
@@ -1208,12 +1258,23 @@ final class AppModel {
     }
 
     private func received(_ r: ApprovalRequest) {
+        // A plan or question asked again through the permission hook after its card already went to the terminal.
+        if r.kind != .permission, r.movesToTerminalAt == nil,
+           terminalPending.contains(where: { $0.request.sessionId == r.sessionId && $0.request.kind == r.kind && Date().timeIntervalSince($0.at) < 15 })
+            || approvals.contains(where: { $0.sessionId == r.sessionId && $0.kind == r.kind && $0.movesToTerminalAt != nil }) {
+            approvalServer?.answer(r.id, .terminal)
+            return
+        }
         if r.kind == .permission, Self.editTools.contains(r.toolName), autoAcceptEdits.remove(r.sessionId) != nil {
             approvalServer?.answer(r.id, .acceptEdits)
             logAnswer(r, .acceptEdits, via: .rule)
             return
         }
         approvals.append(r)
+        cardSeen[r.sessionId] = Date()
+        // A held card that went back to the terminal comes again as Claude Code's own prompt: this card answers for both.
+        terminalPending.removeAll { $0.request.sessionId == r.sessionId && $0.request.kind == r.kind && $0.request.detail == r.detail }
+        if r.movesToTerminalAt != nil { Task { await refresh() } }
         if r.sessionId == Self.testSessionId { setupTest?.reached = .passed; return }
         if let m = r.permissionMode, modes[r.sessionId] != m { modes[r.sessionId] = m }
         let name = sessionName(r.sessionId, cwd: r.cwd)
@@ -1237,10 +1298,23 @@ final class AppModel {
         case .answers(let a): r.questions.compactMap { a[$0.question] }.joined(separator: "; ")
         case .terminal: "Answered in the terminal"
         }
+        logText(r, answer, via: via)
+    }
+
+    private func logText(_ r: ApprovalRequest, _ answer: String, via: LogEntry.Via, at: Date = Date()) {
         let asked = r.kind == .question ? r.questions.map(\.question).joined(separator: " / ") : r.kind == .plan ? "Plan" : r.detail
-        record(LogEntry(kind: .answer, since: r.receivedAt, sessionId: r.sessionId, name: sessionName(r.sessionId, cwd: r.cwd), cwd: r.cwd,
+        record(LogEntry(kind: .answer, at: at, since: r.receivedAt, sessionId: r.sessionId, name: sessionName(r.sessionId, cwd: r.cwd), cwd: r.cwd,
                         tool: r.kind == .permission ? r.toolName : r.kind.rawValue.capitalized, asked: String(asked.prefix(300)),
                         answer: answer, via: via, risk: r.risk))
+    }
+
+    /// Read off the main thread; the wait is logged seconds later, when it ends.
+    private func snapshotWait(_ sid: String) {
+        if let a = activity[sid], let t = a.tool { blockedWhat[sid] = (t, a.detail ?? ""); return }
+        guard let url = history.first(where: { $0.sessionId == sid })?.fileURL else { return }
+        Task {
+            if let found = await Task.detached(operation: { SessionDetail.pendingTool(url) }).value, blockedSince[sid] != nil { blockedWhat[sid] = (found.tool, found.summary) }
+        }
     }
 
     private func record(_ e: LogEntry) {
@@ -1253,7 +1327,8 @@ final class AppModel {
 
     func approvePlan(_ r: ApprovalRequest, acceptEdits: Bool, via: LogEntry.Via = .menu) {
         if acceptEdits { autoAcceptEdits.insert(r.sessionId) }
-        answer(r.id, .allow(always: false), via: via)
+        // The hook only approves the plan; the edits are accepted at the next edit prompt, so the log says so here.
+        answer(r.id, acceptEdits ? .acceptEdits : .allow(always: false), via: via, send: .allow(always: false))
     }
 
     private func handle(_ e: AgentEvent) {
@@ -1274,27 +1349,33 @@ final class AppModel {
             for r in approvals where r.sessionId == sid && r.toolName == e.toolName && r.detail == e.toolSummary.map({ String($0.prefix(4000)) }) {
                 answer(r.id, .terminal)
             }
+            settleTerminal(sid, ran: true, tool: e.toolName, detail: e.toolSummary, answers: e.answers, mode: e.permissionMode)
         case "SubagentStart": if let id = e.subagentId { a.subagents.insert(id) }
         case "SubagentStop":
-            if let id = e.subagentId { a.subagents.remove(id) }
+            // Only helpers that were seen starting count: Claude Code also stops internal agents it never announced.
+            guard let id = e.subagentId, a.subagents.remove(id) != nil else { break }
             away[sid, default: Away()].agents += 1
             taskCounts[sid, default: Away()].agents += 1
         case "Stop":
             a = Activity()
             autoAcceptEdits.remove(sid)
+            settleFromTranscript(sid)
             for r in approvals where r.sessionId == sid { answer(r.id, .terminal) }
         default: break
         }
         activity[sid] = a
     }
 
-    func answer(_ id: Int, _ a: ApprovalAnswer, via: LogEntry.Via = .menu) {
+    /// `send` is what the hook gets when it differs from what the log should say.
+    func answer(_ id: Int, _ a: ApprovalAnswer, via: LogEntry.Via = .menu, send: ApprovalAnswer? = nil) {
         guard outcomes[id] == nil else { return }
-        approvalServer?.answer(id, a)
+        approvalServer?.answer(id, send ?? a)
         if let r = approvals.first(where: { $0.id == id }) {
             if a != .terminal { away[r.sessionId] = nil; UserDefaults.standard.set(true, forKey: Self.answeredHereKey) }
             if case .allow(true, let scope) = a { logRules(r, scope) }
-            if r.sessionId != Self.testSessionId { logAnswer(r, a, via: a == .terminal ? .terminal : via) }
+            if r.sessionId != Self.testSessionId {
+                if a == .terminal { owe(r) } else { logAnswer(r, a, via: via) }
+            }
         }
         guard a != .terminal, approvals.contains(where: { $0.id == id }) else { removeApproval(id); return }
         outcomes[id] = a
@@ -1309,10 +1390,62 @@ final class AppModel {
     var pendingApprovals: [ApprovalRequest] { approvals.filter { outcomes[$0.id] == nil } }
 
     private func removeApproval(_ id: Int) {
+        // Gone with no answer from here: the hook timed out or the terminal took it.
+        if outcomes[id] == nil, let r = approvals.first(where: { $0.id == id }), r.sessionId != Self.testSessionId { owe(r) }
         outcomes[id] = nil
-        guard approvals.contains(where: { $0.id == id }) else { return }
+        guard let r = approvals.first(where: { $0.id == id }) else { return }
+        cardSeen[r.sessionId] = Date()
         approvals.removeAll { $0.id == id }
         notifier.approvalDone(id)
+        if r.movesToTerminalAt != nil { Task { await refresh() } }
+    }
+
+    private func owe(_ r: ApprovalRequest) {
+        guard !terminalPending.contains(where: { $0.request.id == r.id }) else { return }
+        terminalPending.append((r, Date()))
+    }
+
+    /// A session that stopped or went idle owes no more: its transcript says whether each call ran or was turned down.
+    /// (Tool events arrive in the background, so an idle session can be seen before the PostToolUse that ran it.)
+    private func settleFromTranscript(_ sid: String) {
+        let owed = terminalPending.filter { $0.request.sessionId == sid }
+        guard !owed.isEmpty else { return }
+        terminalPending.removeAll { $0.request.sessionId == sid }
+        let url = history.first { $0.sessionId == sid }?.fileURL
+        Task {
+            for (r, at) in owed {
+                let found = await Task.detached { url.flatMap { SessionDetail.outcome($0, tool: r.toolName, summary: r.detail) } }.value
+                logOwed(r, at: at, ran: found?.ran, answers: found?.answers, mode: nil)
+            }
+        }
+    }
+
+    /// Logs a card the session owed the terminal once it shows what happened there: the tool ran (allowed, answered,
+    /// approved) or was turned down. `ran: nil` means it couldn't be told.
+    private func settleTerminal(_ sid: String, ran: Bool, tool: String?, detail: String?, answers: [String: String]?, mode: String?) {
+        let owed = terminalPending.filter { p in
+            let r = p.request
+            return r.sessionId == sid && r.toolName == tool && (r.kind != .permission || r.detail == detail.map { String($0.prefix(4000)) })
+        }
+        guard !owed.isEmpty else { return }
+        terminalPending.removeAll { p in owed.contains { $0.request.id == p.request.id } }
+        for (r, at) in owed { logOwed(r, at: at, ran: ran, answers: answers, mode: mode) }
+    }
+
+    /// A permission was settled when its card left; a question or plan only when the terminal shows an answer.
+    private func logOwed(_ r: ApprovalRequest, at owedAt: Date, ran: Bool?, answers: [String: String]?, mode: String?) {
+        let held = r.movesToTerminalAt != nil && (r.permissionMode == "auto" || r.permissionMode == "bypassPermissions")
+        let text: String = switch (r.kind, ran) {
+        case (_, nil): "Answered in the terminal"
+        case (.question, true): answers.map { a in r.questions.compactMap { a[$0.question] }.filter { !$0.isEmpty }.joined(separator: "; ") }
+            .flatMap { $0.isEmpty ? nil : "\($0) (in the terminal)" } ?? "Answered in the terminal"
+        case (.question, _): "Not answered (the terminal moved on)"
+        case (.plan, true): mode == "acceptEdits" ? "Approved in the terminal, auto-accept edits" : "Approved the plan in the terminal"
+        case (.plan, _): "Kept planning (answered in the terminal)"
+        case (.permission, true): held ? "No answer here in time; it ran" : "Allowed in the terminal"
+        case (.permission, _): held ? "No answer here in time; it didn't run" : "Denied in the terminal"
+        }
+        logText(r, text, via: .terminal, at: r.kind == .permission ? owedAt : Date())
     }
 
     // MARK: Alerts
@@ -1359,7 +1492,7 @@ final class AppModel {
     /// So are risky-word prompts in auto mode (movesToTerminalAt set).
     private func dropAnsweredElsewhere() {
         let waiting = Dictionary(live.map { ($0.sessionId, $0.state == .blocked) }, uniquingKeysWith: { a, _ in a })
-        for r in approvals where r.kind == .permission && r.movesToTerminalAt == nil && waiting[r.sessionId] == false && Date().timeIntervalSince(r.receivedAt) > 3 {
+        for r in approvals where r.movesToTerminalAt == nil && waiting[r.sessionId] == false && Date().timeIntervalSince(r.receivedAt) > 3 {
             answer(r.id, .terminal)
         }
     }
@@ -1378,13 +1511,19 @@ final class AppModel {
 
     func checkHealth() async {
         lastHealthCheck = Date()
-        let out = await Self.python(hookScript, "check")
-        health = out.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? ["error": true]
+        await checkHooks()
         await checkNotifications()
         if let cli, let v = try? await cli.run(["--version"], timeout: 15) { claudeVersion = Compatibility.version(v) }
         let paths = self.paths
         compat = await Task.detached { Compatibility.checks(paths) }.value
         itermAllowed = await Task.detached { Automation.allowed(SessionWindow.itermBundleId) }.value
+    }
+
+    /// Only `hook.py check`: cheap enough to repeat while Health is on screen.
+    func checkHooks() async {
+        let out = await Self.python(hookScript, "check")
+        let now = out.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? ["error": true]
+        if (now as NSDictionary) != (health as NSDictionary?) { health = now }
     }
 
     /// Unanswered counts as off too: until someone allows them, macOS drops every alert.
@@ -1476,8 +1615,9 @@ enum Fmt {
     }
 
     static func duration(_ t: TimeInterval) -> String {
+        if t < 60 { return "\(max(Int(t), 1)) s" }
         let m = Int(t / 60)
-        return m < 60 ? "\(max(m, 1)) min" : "\(m / 60) h \(m % 60) min"
+        return m < 60 ? "\(m) min" : "\(m / 60) h \(m % 60) min"
     }
 
     static func span(_ t: TimeInterval) -> String {
@@ -1490,7 +1630,7 @@ enum Fmt {
         String(AttributedString(localized: "^[\(n) \(noun)](inflect: true)").characters)
     }
 
-    static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    static func bytes(_ n: Int64) -> String { BlastRadius.size(n) }
 
     static func tokens(_ n: Int) -> String {
         n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? String(format: "%.0fk", Double(n) / 1e3) : "\(n)"

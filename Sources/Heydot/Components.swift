@@ -364,7 +364,9 @@ struct ConfirmRow: View {
             Spacer()
             Button("Cancel", action: cancel)
             // Return confirms either way: the row only shows after a deliberate click or ⌘. on that session.
+            // Red like Deny… and the other buttons that destroy something; the default action would be blue.
             Button(confirmTitle, role: destructive ? .destructive : nil, action: confirm).keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent).tint(destructive ? Tone.risky : .accentColor)
         }
     }
 }
@@ -396,8 +398,9 @@ struct LastHourBar: View {
         let h = model.lastHour
         let tokens = model.recentUse.tokens.filter { t in model.live.contains { $0.sessionId == t.key } }
         let sum = Double(max(tokens.values.reduce(0, +), 1))
+        let colors = SessionColor.of(Array(tokens.keys))
         var parts = tokens.sorted { $0.value > $1.value }.compactMap { id, n in
-            model.live.first { $0.sessionId == id }.map { Part(id: id, name: model.displayName($0), points: h.mine * Double(n) / sum, color: SessionColor.of(id)) }
+            model.live.first { $0.sessionId == id }.map { Part(id: id, name: model.displayName($0), points: h.mine * Double(n) / sum, color: colors[id] ?? .teal) }
         }
         if parts.isEmpty && h.mine > 0 { parts = [Part(id: "mac", name: "This Mac", points: h.mine, color: .teal)] }
         if h.others > 0 { parts.append(Part(id: "others", name: "Other Macs on your account", points: h.others, color: Color.secondary.opacity(0.6))) }

@@ -51,9 +51,9 @@ def send(message, wait=0):
         return None
 
 
-def ask(kind, payload, held=False):
+def ask(kind, payload, held=None):
     # Held: Claude Code shows nothing while we wait, so the wait is short and Heydot counts it down.
-    held = held or kind != "permission"
+    held = kind != "permission" if held is None else held
     wait = QUESTION_WAIT if held else WAIT
     message = {"kind": kind, "pid": os.getppid(), "payload": payload}
     if held:
@@ -66,7 +66,9 @@ def out(event, body):
 
 
 def permission(payload):
-    if payload.get("tool_name") in ("AskUserQuestion", "ExitPlanMode"):
+    tool = payload.get("tool_name")
+    if tool in ("AskUserQuestion", "ExitPlanMode"):
+        dialog(tool, payload)
         return
     reply = ask("permission", payload)
     if not reply:
@@ -89,10 +91,37 @@ def permission(payload):
             decision["updatedPermissions"] = updates
         out("PermissionRequest", {"decision": decision})
     elif reply.get("decision") == "deny":
-        message = reply.get("message")
-        if not isinstance(message, str) or not message.strip():
-            message = "Denied from Heydot"
-        out("PermissionRequest", {"decision": {"behavior": "deny", "message": message}})
+        out("PermissionRequest", {"decision": {"behavior": "deny", "message": denied(reply)}})
+
+
+def dialog(tool, payload):
+    # The question hook (PreToolUse) normally showed this already. Claude Code sometimes skips that hook, for a tool it
+    # has just loaded through ToolSearch, and asks here instead; Heydot answers "terminal" at once if it already asked.
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return
+    # Not held: the terminal shows its own dialog alongside, and whichever is answered first counts.
+    reply = ask("plan" if tool == "ExitPlanMode" else "question", payload, held=False)
+    if not reply:
+        return
+    if tool == "ExitPlanMode" and reply.get("decision") == "allow":
+        out("PermissionRequest", {"decision": {"behavior": "allow", "updatedInput": tool_input}})
+    elif tool == "ExitPlanMode" and reply.get("decision") == "deny":
+        out("PermissionRequest", {"decision": {"behavior": "deny", "message": denied(reply)}})
+    elif tool == "AskUserQuestion":
+        answers = reply.get("answers")
+        asked = [q.get("question") for q in tool_input.get("questions") or [] if isinstance(q, dict)]
+        if isinstance(answers, dict) and asked and all(isinstance(answers.get(q), str) and answers.get(q) for q in asked):
+            out("PermissionRequest", {"decision": {"behavior": "allow",
+                                                   "updatedInput": dict(tool_input, answers={q: answers[q] for q in asked})}})
+
+
+def denied(reply):
+    # Claude Code shows a hook's reason after "hook error:", so it must read as a choice, not a failure.
+    message = reply.get("message")
+    if isinstance(message, str) and message.strip():
+        return "Denied from Heydot: " + message.strip()
+    return "Denied from Heydot"
 
 
 def question(payload):
@@ -133,9 +162,7 @@ def guard(payload):
             out("PreToolUse", {"permissionDecision": "allow"})
             return
         if reply.get("decision") == "deny":
-            message = reply.get("message")
-            out("PreToolUse", {"permissionDecision": "deny",
-                               "permissionDecisionReason": message if isinstance(message, str) and message.strip() else "Denied from Heydot"})
+            out("PreToolUse", {"permissionDecision": "deny", "permissionDecisionReason": denied(reply)})
             return
     # "ask" beats allow rules and read-only auto-approval, so the prompt (and Heydot's card) shows.
     out("PreToolUse", {"permissionDecision": "ask",
@@ -144,8 +171,12 @@ def guard(payload):
 
 def event(name, payload):
     keep = ("session_id", "cwd", "tool_name", "tool_input", "agent_id", "permission_mode")
-    send({"kind": "event", "event": name, "pid": os.getppid(),
-          "payload": {k: payload[k] for k in keep if k in payload}})
+    data = {k: payload[k] for k in keep if k in payload}
+    # Only a question's answers: other tools' output can be large and isn't needed.
+    response = payload.get("tool_response")
+    if payload.get("tool_name") == "AskUserQuestion" and isinstance(response, dict) and isinstance(response.get("answers"), dict):
+        data["tool_response"] = {"answers": response["answers"]}
+    send({"kind": "event", "event": name, "pid": os.getppid(), "payload": data})
 
 
 def load(path):
