@@ -122,6 +122,25 @@ enum StatusMenu {
             w.orderFrontRegardless()
             w.makeKey()
             activate()
+            // From a full-screen app macOS slides to the window's desktop and then hands focus to whatever app was in
+            // front there (Finder, say), covering the window. Once the slide ends, it comes forward again.
+            let center = NSWorkspace.shared.notificationCenter
+            var token: NSObjectProtocol?
+            token = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    if let token { center.removeObserver(token) }
+                    token = nil
+                    for delay in [0.0, 0.25, 0.6, 1.2] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                            guard !NSApp.isActive || !w.isKeyWindow else { return }
+                            w.orderFrontRegardless()
+                            w.makeKey()
+                            activate()
+                        }
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let token { center.removeObserver(token) } }
         }
     }
 
