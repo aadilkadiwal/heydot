@@ -853,7 +853,7 @@ struct UsageTab: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("Shared account").font(.body.weight(.semibold))
-                            InfoButton(topic: "Shared account", text: "Everyone on your Claude account shares these limits, so use on your phone or another Mac counts too.")
+                            InfoButton(topic: "Shared account", text: "Everyone on your Claude account shares these limits, so use in the Claude app, on claude.ai or on another computer counts too.")
                             Spacer()
                             Text(model.usageIsAccount ? "Read from Anthropic" : "From Claude Code on this Mac").foregroundStyle(.secondary)
                         }
@@ -1007,7 +1007,11 @@ struct UsageChart: View {
         var points = samples.filter { $0.key == key && $0.at >= start }.sorted { $0.at < $1.at }.map { Point(at: $0.at, percent: $0.percent) }
         // Carry the latest value up to now (readings are only logged when they change).
         if let w = window, !points.isEmpty { points.append(Point(at: now, percent: w.percent(at: now))) }
+        // Readings give the same reset a minute or two apart; windows are hours apart, so close ones are one reset.
         let resets = Set(samples.filter { $0.key == key }.compactMap(\.resetsAt)).filter { $0 > start && $0 <= now }.sorted()
+            .reduce(into: [Date]()) { out, r in
+                if let last = out.last, r.timeIntervalSince(last) < 600 { out[out.count - 1] = r } else { out.append(r) }
+            }
         let pieces = Self.segments(points, resets: resets)
         let eta: Date? = if case .reachesLimit(let at) = forecast, at > now { at } else { nil }
 
@@ -1022,8 +1026,9 @@ struct UsageChart: View {
                         .annotation(position: .top, alignment: .leading) { Text("Warn at \(Int(Notifier.warnAt))%").font(.subheadline).foregroundStyle(.secondary) }
                     ForEach(resets, id: \.self) { r in
                         // With a forecast drawn, "reset" would sit on its "100% at …" label, so the line goes unlabelled.
-                        RuleMark(x: .value("Reset", r)).foregroundStyle(Color.gray.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        // Solid: the time grid is dashed, and a dashed reset beside a grid line read as two resets.
+                        RuleMark(x: .value("Reset", r)).foregroundStyle(Color.secondary.opacity(0.7))
+                            .lineStyle(StrokeStyle(lineWidth: 1))
                             // Kept inside the chart: above the top line it was cut in half.
                             .annotation(position: .top, spacing: 2, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                                 if eta == nil { Text("reset").font(.subheadline).foregroundStyle(.secondary) }
@@ -1273,7 +1278,7 @@ struct ApprovalsTab: View {
                 }
                 .width(min: 140, ideal: 190)
                 TableColumn("Answer") { e in
-                    Text(e.answer ?? "").lineLimit(1).foregroundStyle(Self.turnedDown(e) ? Tone.riskText : .primary).help(e.answer ?? "")
+                    Text(Self.shortAnswer(e)).lineLimit(1).foregroundStyle(Self.turnedDown(e) ? Tone.riskText : .primary).help(e.answer ?? "")
                 }
                 .width(min: 90, ideal: 150)
                 TableColumn("From") { e in Text(Self.place(e.via)).lineLimit(1).foregroundStyle(.secondary) }.width(min: 60, ideal: 70)
@@ -1296,6 +1301,14 @@ struct ApprovalsTab: View {
     static func time(_ d: Date) -> String {
         if d.timeIntervalSinceNow > -6 * 86400 { return Fmt.clock(d) }
         return d.formatted(.dateTime.day().month(.abbreviated)) + ", " + d.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// From already says Terminal, so the answer drops it: "Denied in the terminal" fits as "Denied".
+    static func shortAnswer(_ e: LogEntry) -> String {
+        guard let a = e.answer, e.via == .terminal else { return e.answer ?? "" }
+        if a == "Answered in the terminal" { return "Answered" }
+        return a.replacingOccurrences(of: " (in the terminal)", with: "").replacingOccurrences(of: " (answered in the terminal)", with: "")
+            .replacingOccurrences(of: " in the terminal", with: "")
     }
 
     static func turnedDown(_ e: LogEntry) -> Bool { e.answer.map { $0.hasPrefix("Denied") || $0.contains("didn't run") } ?? false }

@@ -445,13 +445,18 @@ struct MenuView: View {
             .animation(Motion.fast(reduceMotion), value: usageHover)
             .help("\(model.usageIsAccount ? "Whole account, every device on this login" : u.model ?? "Usage") · checked \(Fmt.ago(u.updatedAt)). Click for details.")
             if let reset {
-                Text("Reset at \(Fmt.clock(reset))\(checking ? " · checking…" : "")")
-                    .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 8)
-                    .help(checking ? "Checking how much was used since, in case Claude ran on another device." : model.usageSourceText)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reset at \(Fmt.clock(reset))\(checking ? " · checking…" : "")").foregroundStyle(.secondary)
+                    // Without this, a 0% that may be wrong reads as the real number.
+                    if !model.canCheckUsage { Text("Use since then is unknown. \(model.usageSourceText)").foregroundStyle(Tone.warnText) }
+                }
+                .font(.subheadline).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(checking ? "Checking how much was used since, in case Claude ran on another device." : model.usageSourceText)
             } else if stale {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Checked \(Fmt.ago(u.updatedAt)).").foregroundStyle(.secondary)
-                    Text("May be higher if you used Claude on another device.").foregroundStyle(Tone.warnText)
+                    Text(model.canCheckUsage ? "May be higher if you used Claude on another device." : model.usageSourceText).foregroundStyle(Tone.warnText)
                 }
                 .font(.subheadline).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
