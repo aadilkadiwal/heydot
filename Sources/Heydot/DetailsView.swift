@@ -392,8 +392,13 @@ struct SessionsTab: View {
                 .help("Sessions that ended before Claude replied")
             }
         }
-        let rangePicker = Picker("Last active", selection: $range) {
-            ForEach(ActiveRange.allCases) { Text($0.rawValue).tag($0) }
+        // A fixed width: sized to its content, the menu shrank to "A" beside its label.
+        let rangePicker = HStack(spacing: 6) {
+            Text("Last active")
+            Picker("Last active", selection: $range) {
+                ForEach(ActiveRange.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().frame(width: 150)
         }
         .fixedSize()
         return ViewThatFits(in: .horizontal) {
@@ -410,8 +415,8 @@ struct SessionsTab: View {
         // Running sessions stay on top whatever the column sort.
         let running = rows.filter { $0.live != nil }, closed = rows.filter(\.isClosed)
         return Table(of: SessionRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
-            // Ideal widths add up to what a 980-point window has beside the sidebar, so the last column isn't cut.
-            TableColumn("Status") { r in StatusPill(row: r) }.width(min: 76, ideal: 80)
+            // Ideal widths plus the gaps between columns fit a 980-point window beside the sidebar, so Size isn't cut.
+            TableColumn("Status") { r in StatusPill(row: r) }.width(min: 70, ideal: 76)
                 .customizationID("status")
             TableColumn("Name", value: \.name) { r in
                 VStack(alignment: .leading, spacing: 1) {
@@ -429,19 +434,19 @@ struct SessionsTab: View {
                 }
                 .help(r.lastPrompt.map { "Last prompt: \($0)" } ?? r.name)
             }
-            .width(min: 160, ideal: 210)
+            .width(min: 140, ideal: 170)
             .customizationID("name")
             .disabledCustomizationBehavior(.visibility)
             // The project's own name, which a shortened path cut off; the whole path is in the tooltip.
             TableColumn("Folder", value: \.folder) { r in
                 Text(highlighted(Fmt.folderTitle(r.folder), search)).lineLimit(1).truncationMode(.middle).help(r.folder)
             }
-                .width(min: 80, ideal: 110)
+                .width(min: 80, ideal: 100)
                 .customizationID("folder")
             TableColumn("Branch", value: \.branch) { r in
                 Text(r.branch.isEmpty ? "—" : r.branch).lineLimit(1).truncationMode(.middle).foregroundStyle(r.branch.isEmpty ? .tertiary : .primary)
             }
-            .width(min: 70, ideal: 90)
+            .width(min: 60, ideal: 80)
             .customizationID("branch")
             TableColumn("Time", value: \.durationSort) { r in
                 if let s = r.live {
@@ -461,12 +466,12 @@ struct SessionsTab: View {
             TableColumn("Model") { r in Text(r.model) }.width(min: 70, ideal: 80)
                 .customizationID("model")
                 .defaultVisibility(.hidden)
-            TableColumn("Last active", value: \.lastActive) { r in Text(Fmt.ago(r.lastActive)).lineLimit(1) }.width(min: 80, ideal: 84)
+            TableColumn("Last active", value: \.lastActive) { r in Text(Fmt.ago(r.lastActive)).lineLimit(1) }.width(min: 70, ideal: 78)
                 .customizationID("lastActive")
             TableColumn("Size", value: \.bytes) { r in
                 Text(Fmt.bytes(r.bytes)).monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 64, ideal: 68)
+            .width(min: 60, ideal: 64)
                 .customizationID("size")
         } rows: {
             if !running.isEmpty {
@@ -1254,10 +1259,11 @@ struct ApprovalsTab: View {
                 Spacer()
                 Button("Export CSV…") { export() }.disabled(model.log.isEmpty)
             }
+            // Ideal widths plus the gaps between columns fit a 980-point window, so Waited isn't cut.
             Table(rows) {
                 TableColumn("Time") { e in Text(Self.time(e.at)).monospacedDigit().lineLimit(1).help(e.at.formatted(date: .abbreviated, time: .standard)) }
-                    .width(min: 96, ideal: 100)
-                TableColumn("Session") { e in Text(e.name).lineLimit(1).help(e.cwd) }.width(min: 90, ideal: 120)
+                    .width(min: 90, ideal: 96)
+                TableColumn("Session") { e in Text(e.name).lineLimit(1).help(e.cwd) }.width(min: 80, ideal: 110)
                 TableColumn("Asked") { e in
                     HStack(spacing: 4) {
                         if let risk = e.risk { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.riskText).help("Risky: \(risk)") }
@@ -1265,14 +1271,14 @@ struct ApprovalsTab: View {
                     }
                     .help(e.asked ?? "")
                 }
-                .width(min: 160, ideal: 220)
+                .width(min: 140, ideal: 190)
                 TableColumn("Answer") { e in
                     Text(e.answer ?? "").lineLimit(1).foregroundStyle(Self.turnedDown(e) ? Tone.riskText : .primary).help(e.answer ?? "")
                 }
-                .width(min: 90, ideal: 170)
-                TableColumn("From") { e in Text(Self.place(e.via)).lineLimit(1).foregroundStyle(.secondary) }.width(min: 70, ideal: 76)
+                .width(min: 90, ideal: 150)
+                TableColumn("From") { e in Text(Self.place(e.via)).lineLimit(1).foregroundStyle(.secondary) }.width(min: 60, ideal: 70)
                 TableColumn("Waited") { e in Text(Fmt.duration(e.waited)).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }
-                    .width(min: 50, ideal: 58)
+                    .width(min: 50, ideal: 56)
             }
             .overlay {
                 if rows.isEmpty {
