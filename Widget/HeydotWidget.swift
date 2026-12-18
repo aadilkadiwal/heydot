@@ -21,7 +21,7 @@ struct Provider: TimelineProvider {
         .init(name: "shop-api", state: .waiting, detail: "Wants to run npm run migrate"),
         .init(name: "handbook", state: .working, detail: "Edit: docs/setup.md"),
         .init(name: "storefront", state: .idle, detail: "Idle"),
-    ], updatedAt: Date())
+    ])
 
     func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: Self.sample) }
 

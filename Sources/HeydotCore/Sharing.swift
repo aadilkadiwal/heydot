@@ -87,9 +87,11 @@ public enum SharedUse {
         let s = samples.filter { $0.key == key }.sorted { $0.at < $1.at }
         var out = Split()
         for (a, b) in zip(s, s.dropFirst()) where b.at > since && b.percent > a.percent && Forecast.sameWindow(a.resetsAt, b.resetsAt) {
-            // A reply counts a minute early: the reading can land just before the transcript line.
-            let from = Int(max(a.at, since).timeIntervalSince1970 / 60) - 1, to = Int(b.at.timeIntervalSince1970 / 60)
-            if (from...max(from, to)).contains(where: activeMinutes.contains) { out.mine += b.percent - a.percent }
+            // A reply at minute r belongs to the first reading from minute r - 1 on (the reading can land just before
+            // the transcript line), so each reply is counted in one gap only.
+            let minute = { (d: Date) in Int(d.timeIntervalSince1970 / 60) }
+            let from = a.at < since ? minute(since) - 1 : minute(a.at) + 2, to = minute(b.at) + 1
+            if from <= to, (from...to).contains(where: activeMinutes.contains) { out.mine += b.percent - a.percent }
             else { out.others += b.percent - a.percent }
         }
         return out

@@ -26,6 +26,15 @@ public struct ClaudeCLI: Sendable {
         return URL(fileURLWithPath: path)
     }
 
+    /// Your login shell's PATH, so a session started from here finds node (nvm) and the rest for its hooks, as in a terminal.
+    static let shellPath: [String] = {
+        let fixed = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        guard let r = try? Subprocess.run(URL(fileURLWithPath: "/bin/zsh"), ["-ilc", "printf '\\n%s' \"$PATH\""], timeout: 5), !r.timedOut,
+              let line = String(decoding: r.output, as: UTF8.self).split(separator: "\n").last, line.hasPrefix("/") else { return fixed }
+        let mine = line.split(separator: ":").map(String.init)
+        return mine + fixed.filter { !mine.contains($0) }
+    }()
+
     public enum Args {
         public static let listAgents = ["agents", "--json"]
         public static func stop(_ shortId: String) -> [String] { ["stop", shortId] }
@@ -81,7 +90,7 @@ public struct ClaudeCLI: Sendable {
         // Claude Code's own CLAUDE* variables would make a new session think it is a child of
         // another one (and skip saving its transcript).
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("CLAUDE") }
-        env["PATH"] = "\(executable.deletingLastPathComponent().path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = ([executable.deletingLastPathComponent().path] + Self.shellPath).joined(separator: ":")
         let r: Subprocess.Output
         do { r = try await Subprocess.run(executable, args, cwd: cwd, env: env, stderr: true, timeout: timeout) } catch {
             throw Failure.failed("Couldn't run claude: \(error.localizedDescription)")
@@ -131,6 +140,29 @@ public struct ClaudeCLI: Sendable {
         }
         guard let live, live.sessionId == s.sessionId else { return } // already gone
         if kill(pid, SIGTERM) != 0 { throw Failure.failed("Couldn't stop process \(pid) (errno \(errno)).") }
+    }
+
+    /// A session in `<project>/.claude/worktrees/<name>`: the project folder and the worktree's name.
+    public static func worktree(_ cwd: String) -> (project: String, name: String)? {
+        guard let r = cwd.range(of: "/.claude/worktrees/") else { return nil }
+        let name = cwd[r.upperBound...].split(separator: "/").first.map(String.init) ?? ""
+        return name.isEmpty ? nil : (String(cwd[..<r.lowerBound]), name)
+    }
+
+    public static func project(_ cwd: String) -> String { worktree(cwd)?.project ?? cwd }
+
+    /// Claude Code keeps a stopped session's worktree (locked) and its branch. Removed here only with nothing uncommitted,
+    /// as Claude Code does on a clean exit; the branch goes only if it's merged, so no commit is lost.
+    public static func removeWorktreeIfClean(_ cwd: String) -> Bool {
+        guard let wt = worktree(cwd) else { return false }
+        let git = { (dir: String, args: [String]) -> String? in
+            guard let r = try? Subprocess.run(URL(fileURLWithPath: "/usr/bin/git"), ["-C", dir] + args, timeout: 10), r.status == 0, !r.timedOut else { return nil }
+            return String(decoding: r.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard git(cwd, ["status", "--porcelain"]) == "", let branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
+              git(wt.project, ["worktree", "remove", "--force", "--force", cwd]) != nil else { return false }
+        if branch != "HEAD" { _ = git(wt.project, ["branch", "-d", branch]) }
+        return true
     }
 
     /// True once the session's pid file is removed, which Claude Code does on clean exit.
@@ -329,12 +361,12 @@ public struct ClaudeCLI: Sendable {
     /// Terminals don't reliably run `.command` files handed to them, so this goes through their
     /// AppleScript and types the line into the user's normal shell. macOS asks once for permission.
     @MainActor
-    public func openInTerminal(_ line: String, app: TerminalApp = .current) throws {
+    public func openInTerminal(_ line: String, near pids: [Int32] = [], app: TerminalApp = .current) throws {
         guard app.isInstalled else {
             throw Failure.failed("\(app.title) isn't installed. Pick another terminal in Settings → General.")
         }
         var error: NSDictionary?
-        NSAppleScript(source: app.script(line))?.executeAndReturnError(&error)
+        NSAppleScript(source: app.script(line, near: pids.compactMap(SessionWindow.tty)))?.executeAndReturnError(&error)
         if let error {
             let msg = error[NSAppleScript.errorMessage] as? String ?? "unknown error"
             switch error[NSAppleScript.errorNumber] as? Int {

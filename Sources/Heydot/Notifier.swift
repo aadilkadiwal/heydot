@@ -234,7 +234,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         var bannerTitle: String?, bannerBody: String?
         switch r.kind {
         case .permission:
-            title = "\(name) wants to \(r.toolName == "Bash" ? "run" : "use") \(r.toolName)"
+            title = "\(name) wants to \(r.toolName == "Bash" ? "run" : "use") \(r.toolTitle)"
             body = r.detail.isEmpty ? (r.description ?? "") : r.detail
             if let risk = r.risk { (bannerTitle, bannerBody) = ("Risky: \(title)", "\(body.prefix(240)) · \(risk)") }
             category = r.risk != nil ? "permission-risky" : r.alwaysLabel == nil ? "permission" : "permission-always"

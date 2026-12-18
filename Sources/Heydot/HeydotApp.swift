@@ -49,7 +49,7 @@ struct BarLabel: View {
         let five = model.usage?.fiveHour?.percent()
         let week = model.usage?.weekly?.percent()
         let style = BarStyle(rawValue: barStyle) ?? .closest
-        let weeklyCloser = style != .ringOnly && (week ?? 0) > (five ?? 0)
+        let weeklyCloser = (week ?? 0) > (five ?? 0)
         let shown = weeklyCloser ? model.usage?.weekly : model.usage?.fiveHour
         let out: Date? = if let shown, case .reachesLimit(let at) = model.forecast(shown), at > Date() { at } else { nil }
         let back = shown.flatMap { $0.percent() >= LimitWindow.full ? $0.resetsAt : nil }

@@ -3,8 +3,6 @@ import Foundation
 public struct AgentEvent: Sendable {
     public let name: String
     public let sessionId: String
-    public let cwd: String
-    public let pid: Int32?
     public let toolName: String?
     public let toolSummary: String?
     public let subagentId: String?
@@ -18,7 +16,6 @@ public struct AgentEvent: Sendable {
         let tool = p["tool_name"] as? String
         return AgentEvent(
             name: name, sessionId: sid,
-            cwd: p["cwd"] as? String ?? "", pid: (o["pid"] as? NSNumber)?.int32Value,
             toolName: tool, toolSummary: tool.map { ApprovalRequest.summary(tool: $0, input: p["tool_input"] as? [String: Any] ?? [:]) },
             subagentId: p["agent_id"] as? String, permissionMode: p["permission_mode"] as? String,
             answers: (p["tool_response"] as? [String: Any])?["answers"] as? [String: String])

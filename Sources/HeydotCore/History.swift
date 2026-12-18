@@ -152,12 +152,14 @@ public final class HistoryScanner: @unchecked Sendable {
                               startsWithClear: firstCommand == "/clear")
     }
 
-    /// Renames a closed session the way Claude Code's /rename does: a `custom-title` line at the end.
+    /// Renames a closed session the way Claude Code's /rename does: `custom-title` and `agent-name` lines at the end.
+    /// A resumed session takes its name from `agent-name`, so without it the old name comes back.
     public static func rename(_ s: HistorySession, to name: String) throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        let line = try JSONSerialization.data(withJSONObject: ["type": "custom-title", "customTitle": title, "sessionId": s.sessionId],
-                                              options: [.withoutEscapingSlashes])
+        let json = { (o: [String: String]) in try JSONSerialization.data(withJSONObject: o, options: [.withoutEscapingSlashes]) }
+        let line = try json(["type": "custom-title", "customTitle": title, "sessionId": s.sessionId]) + Data([UInt8(ascii: "\n")])
+            + json(["type": "agent-name", "agentName": title, "sessionId": s.sessionId])
         let fh = try FileHandle(forUpdating: s.fileURL)
         defer { try? fh.close() }
         let end = try fh.seekToEnd()
@@ -314,7 +316,7 @@ public enum ProjectUsage {
         for s in sessions where s.lastActive >= since {
             guard let data = try? Data(contentsOf: s.fileURL) else { continue }
             let n = SessionDetail.parse(data, since: since).tokens
-            if n > 0 { by[s.cwd, default: 0] += n }
+            if n > 0 { by[ClaudeCLI.project(s.cwd), default: 0] += n }
         }
         return by.map { Entry(folder: $0.key, tokens: $0.value) }.sorted { $0.tokens > $1.tokens }
     }

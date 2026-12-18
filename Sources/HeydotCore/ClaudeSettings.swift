@@ -167,6 +167,45 @@ public struct AllowedRule: Codable, Equatable, Identifiable, Sendable {
         guard let allow = perms["allow"] as? [Any], allow.contains(where: same) else { return }
         perms["allow"] = allow.filter { !same($0) }
         o["permissions"] = perms
-        try JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(to: file.resolvingSymlinksInPath(), options: .atomic)
+        // Only the rule's own text goes, so the file keeps your formatting; if that reads back wrong, it's written out whole.
+        let edited = Self.without(String(decoding: data, as: UTF8.self), where: { plain($0) == plain(rule) }).flatMap { t -> Data? in
+            let d = Data(t.utf8)
+            guard let back = try? JSONSerialization.jsonObject(with: d) as? NSDictionary, back.isEqual(to: o) else { return nil }
+            return d
+        }
+        try (edited ?? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]))
+            .write(to: file.resolvingSymlinksInPath(), options: .atomic)
+    }
+
+    /// The text with every string value that matches taken out of its list, along with its comma and line.
+    static func without(_ text: String, where match: (String) -> Bool) -> String? {
+        var chars = Array(text.utf16)
+        func skipSpace(_ j: Int) -> Int { var j = j; while j < chars.count, [32, 9, 10, 13].contains(chars[j]) { j += 1 }; return j }
+        var spans: [(Int, Int)] = [], i = 0
+        while i < chars.count {
+            guard chars[i] == 34 else { i += 1; continue }
+            var e = i + 1
+            while e < chars.count, chars[e] != 34 { if chars[e] == 92 { e += 1 }; e += 1 }
+            guard e < chars.count else { return nil }
+            let next = skipSpace(e + 1)
+            if next >= chars.count || chars[next] != 58,
+               let v = try? JSONSerialization.jsonObject(with: Data(String(decoding: chars[i...e], as: UTF16.self).utf8), options: .fragmentsAllowed) as? String,
+               match(v) { spans.append((i, e + 1)) }
+            i = e + 1
+        }
+        guard !spans.isEmpty else { return nil }
+        for (start, end) in spans.reversed() {
+            var a = start, b = end
+            let next = skipSpace(b)
+            if next < chars.count, chars[next] == 44 { b = next + 1 } else {
+                var c = a - 1
+                while c >= 0, [32, 9, 10, 13].contains(chars[c]) { c -= 1 }
+                if c >= 0, chars[c] == 44 { a = c }
+            }
+            while a > 0, [32, 9].contains(chars[a - 1]) { a -= 1 }
+            if a > 0, chars[a - 1] == 10, b < chars.count, chars[b] == 10 { b += 1 }
+            chars.removeSubrange(a..<b)
+        }
+        return String(decoding: chars, as: UTF16.self)
     }
 }

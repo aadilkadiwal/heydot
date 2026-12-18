@@ -193,18 +193,20 @@ enum Projects {
     static func list(_ model: AppModel) -> [Entry] {
         var by: [String: Entry] = [:]
         for s in model.live where !s.cwd.isEmpty {
-            var e = by[s.cwd] ?? Entry(folder: s.cwd)
+            let folder = ClaudeCLI.project(s.cwd)
+            var e = by[folder] ?? Entry(folder: folder)
             e.count += 1
             e.running = true
             e.waiting = e.waiting || (s.state == .blocked && !s.isLeftover)
             e.lastActive = max(e.lastActive, s.startedAt)
-            by[s.cwd] = e
+            by[folder] = e
         }
         for h in model.closed where !h.cwd.isEmpty {
-            var e = by[h.cwd] ?? Entry(folder: h.cwd)
+            let folder = ClaudeCLI.project(h.cwd)
+            var e = by[folder] ?? Entry(folder: folder)
             e.count += 1
             e.lastActive = max(e.lastActive, h.lastActive)
-            by[h.cwd] = e
+            by[folder] = e
         }
         return by.values.sorted { ($0.running ? 1 : 0, $0.lastActive, $0.folder) > ($1.running ? 1 : 0, $1.lastActive, $1.folder) }
     }
@@ -219,7 +221,7 @@ struct SessionRow: Identifiable {
     var liveBranch: String?
 
     var name: String { liveName ?? saved?.name ?? id }
-    var folder: String { live?.cwd ?? saved?.cwd ?? "" }
+    var folder: String { ClaudeCLI.project(live?.cwd ?? saved?.cwd ?? "") }
     var shortId: String { String(id.prefix(8)) }
     var lastActive: Date { saved?.lastActive ?? live?.startedAt ?? .distantPast }
     var bytes: Int64 { saved?.bytes ?? 0 }
@@ -370,7 +372,7 @@ struct SessionsTab: View {
 
     private func controls(_ all: [SessionRow]) -> some View {
         let scoped = all.filter { project == nil || $0.folder == project }
-        let empty = model.emptySessions.filter { project == nil || $0.cwd == project }
+        let empty = model.emptySessions.filter { project == nil || ClaudeCLI.project($0.cwd) == project }
         let filterPicker = Picker("", selection: $filter) {
             ForEach(SessionFilter.allCases.filter { f in f == .all || f == filter || scoped.contains(where: f.matches) }) { f in
                 Text("\(f.rawValue) \(scoped.filter(f.matches).count)").tag(f)
@@ -1228,7 +1230,7 @@ struct SessionTimeline: View {
 
     private func summary(_ timed: [Conversation.Entry]) -> String {
         let counts = Lane.allCases.filter { $0 != .waited }.map { l in "\(timed.filter { Self.lane($0) == l }.count) \(l.rawValue.lowercased())" }
-        return "Timeline: " + counts.joined(separator: ", ") + ", waited on you \(waits.count) times"
+        return "Timeline: " + counts.joined(separator: ", ") + ", waited on you \(waits.count == 1 ? "once" : "\(waits.count) times")"
     }
 }
 

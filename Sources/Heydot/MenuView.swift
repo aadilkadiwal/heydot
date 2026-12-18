@@ -87,8 +87,10 @@ struct MenuView: View {
         let fixed = totalHeight > 0 ? totalHeight - needsYouHeight - sessionsHeight : 340
         let budget = max(240, StatusMenu.available - fixed)
         guard urgent else { return (0, min(380, budget)) }
-        let needsYou = min(420, budget * 0.6)
-        return (needsYou, max(120, min(240, budget - needsYou)))
+        // Cards may take whatever the list doesn't need, so an expanded command isn't cut off; the list keeps 120.
+        let usual = min(420, budget * 0.6), needsYou = max(usual, budget - 120)
+        let used = needsYouHeight > 0 ? min(needsYouHeight, needsYou) : usual
+        return (needsYou, max(120, min(240, budget - used)))
     }
 
     /// Everything ↑/↓ can reach, top to bottom, as it's drawn.
@@ -692,7 +694,7 @@ struct MenuView: View {
                         Text(why).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                .help(s.cwd)
+                .help("\(model.displayName(s))\n\(s.cwd)")
                 .accessibilityElement(children: .contain)
                 Spacer(minLength: 4)
                 // Hidden buttons take no room, so the title isn't cut short for space only hover uses.
@@ -835,7 +837,7 @@ struct MenuView: View {
         return HoverRow(selected: cursor == .closed(h.sessionId), open: { model.resumeInTerminal(h) }) {
             StateDot(state: nil)
             VStack(alignment: .leading, spacing: 1) {
-                Text(highlighted(h.name, search)).font(.body.weight(open ? .semibold : .medium)).lineLimit(1)
+                Text(highlighted(h.name, search)).font(.body.weight(open ? .semibold : .medium)).lineLimit(1).help(h.name)
                 if !open {
                     let subtitle = closedSubtitle(h)
                     Text(hiddenMatch(shown: [h.name, subtitle], in: [("Prompt", h.lastPrompt ?? ""), ("First prompt", h.firstPrompt ?? ""),
@@ -862,7 +864,7 @@ struct MenuView: View {
 
     /// Repeated names (a /clear keeps the name) get the conversation's first prompt, so the rows tell themselves apart.
     private func closedSubtitle(_ h: HistorySession) -> String {
-        let folder = Fmt.folderTitle(h.cwd)
+        let folder = ClaudeCLI.worktree(h.cwd).map { "\(Fmt.folderTitle($0.project)) · \(h.branch ?? $0.name)" } ?? Fmt.folderTitle(h.cwd)
         let prompt = (h.firstPrompt ?? h.lastPrompt).flatMap { $0.isEmpty ? nil : "“\($0)”" }
         if model.beforeClear.contains(h.sessionId) { return ["before clear", prompt ?? folder].joined(separator: " · ") }
         guard model.duplicateNames.contains(h.name), let prompt else { return folder }
