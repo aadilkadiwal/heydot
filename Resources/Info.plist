@@ -21,6 +21,6 @@
         <key>CFBundleURLName</key><string>com.aadilkadiwal.heydot</string>
         <key>CFBundleURLSchemes</key><array><string>heydot</string></array>
     </dict></array>
-    <key>NSAppleEventsUsageDescription</key><string>Heydot opens and resumes Claude Code sessions in iTerm.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Heydot opens and resumes Claude Code sessions in your terminal (iTerm, Terminal or Ghostty).</string>
 </dict>
 </plist>

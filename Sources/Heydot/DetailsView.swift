@@ -348,6 +348,12 @@ struct SessionsTab: View {
         .animation(Motion.spring(reduced: reduceMotion), value: selectedRow?.id)
         // A search or filter that hides a selected row unselects it, so Delete only ever acts on rows you can see.
         .onChange(of: rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        // Deleted from the menu meanwhile: the confirm drops them, and closes with nothing left.
+        .onChange(of: model.history.map(\.sessionId)) { _, ids in
+            guard let p = pendingDelete else { return }
+            let left = p.filter { ids.contains($0.sessionId) }
+            if left.count != p.count { pendingDelete = left.isEmpty ? nil : left }
+        }
     }
 
     private var cards: some View {
@@ -375,7 +381,8 @@ struct SessionsTab: View {
             if !empty.isEmpty {
                 Button { pendingDelete = empty } label: {
                     Label {
-                        Text("\(Fmt.count(empty.count, "empty session")) · \(Fmt.bytes(empty.reduce(0) { $0 + $1.bytes })) · Clean up")
+                        // No size here: the confirm counts everything Claude keeps for them, which is a little more.
+                        Text("\(Fmt.count(empty.count, "empty session")) · Clean up")
                     } icon: {
                         Image(systemName: "sparkles").symbolEffect(.bounce, value: sparkle)
                     }
@@ -403,7 +410,8 @@ struct SessionsTab: View {
         // Running sessions stay on top whatever the column sort.
         let running = rows.filter { $0.live != nil }, closed = rows.filter(\.isClosed)
         return Table(of: SessionRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
-            TableColumn("Status") { r in StatusPill(row: r) }.width(min: 76, ideal: 84)
+            // Ideal widths add up to what a 980-point window has beside the sidebar, so the last column isn't cut.
+            TableColumn("Status") { r in StatusPill(row: r) }.width(min: 76, ideal: 80)
                 .customizationID("status")
             TableColumn("Name", value: \.name) { r in
                 VStack(alignment: .leading, spacing: 1) {
@@ -421,16 +429,19 @@ struct SessionsTab: View {
                 }
                 .help(r.lastPrompt.map { "Last prompt: \($0)" } ?? r.name)
             }
-            .width(min: 160, ideal: 200)
+            .width(min: 160, ideal: 210)
             .customizationID("name")
             .disabledCustomizationBehavior(.visibility)
-            TableColumn("Folder", value: \.folder) { r in Text(highlighted(Fmt.shortPath(r.folder), search)).lineLimit(1).help(r.folder) }
-                .width(min: 100, ideal: 120)
+            // The project's own name, which a shortened path cut off; the whole path is in the tooltip.
+            TableColumn("Folder", value: \.folder) { r in
+                Text(highlighted(Fmt.folderTitle(r.folder), search)).lineLimit(1).truncationMode(.middle).help(r.folder)
+            }
+                .width(min: 80, ideal: 110)
                 .customizationID("folder")
             TableColumn("Branch", value: \.branch) { r in
                 Text(r.branch.isEmpty ? "—" : r.branch).lineLimit(1).truncationMode(.middle).foregroundStyle(r.branch.isEmpty ? .tertiary : .primary)
             }
-            .width(min: 70, ideal: 100)
+            .width(min: 70, ideal: 90)
             .customizationID("branch")
             TableColumn("Time", value: \.durationSort) { r in
                 if let s = r.live {
@@ -441,7 +452,7 @@ struct SessionsTab: View {
                         .help("How long it ran, first message to last")
                 }
             }
-            .width(min: 96, ideal: 108)
+            .width(min: 80, ideal: 90)
             .customizationID("duration")
             TableColumn("Session ID") { r in Text(r.shortId).font(.subheadline.monospaced()).foregroundStyle(.secondary) }
                 .width(80)
@@ -450,12 +461,12 @@ struct SessionsTab: View {
             TableColumn("Model") { r in Text(r.model) }.width(min: 70, ideal: 80)
                 .customizationID("model")
                 .defaultVisibility(.hidden)
-            TableColumn("Last active", value: \.lastActive) { r in Text(Fmt.ago(r.lastActive)) }.width(min: 80, ideal: 90)
+            TableColumn("Last active", value: \.lastActive) { r in Text(Fmt.ago(r.lastActive)).lineLimit(1) }.width(min: 80, ideal: 84)
                 .customizationID("lastActive")
             TableColumn("Size", value: \.bytes) { r in
                 Text(Fmt.bytes(r.bytes)).monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 70, ideal: 76)
+            .width(min: 64, ideal: 68)
                 .customizationID("size")
         } rows: {
             if !running.isEmpty {
@@ -569,6 +580,7 @@ struct SessionsTab: View {
             }
             if s.isOnPhone, s.kind == .interactive { Button("Disconnect phone (keeps running)") { model.phoneOff(s) } }
             if !s.isOnPhone { Button(s.kind == .interactive ? "Also open on phone" : "Open in \(TerminalApp.current.title) and on your phone") { model.phoneOn(s) } }
+            if s.isOnPhone, s.kind == .background { Button("Open in \(TerminalApp.current.title) too (stays on your phone)") { model.phoneOn(s) } }
             if let url = s.phoneURL {
                 Button("Copy phone link") { copy(url.absoluteString) }
                 Button("Open on claude.ai") { NSWorkspace.shared.open(url) }
@@ -677,7 +689,9 @@ struct Inspector<Actions: View>: View {
             HStack(spacing: 8) {
                 StatusPill(row: row)
                 if let s = row.live {
-                    Text("\(s.kind == .background ? "Background" : "Terminal") · open \(Fmt.span(Date().timeIntervalSince(s.startedAt)))\(s.isOnPhone ? " · on your phone" : "")")
+                    // The app it really runs in (iTerm, Terminal, an editor), not the word "Terminal".
+                    let host = s.kind == .background ? "Background" : s.pid.flatMap { ClaudeCLI.owningApp(pid: $0)?.localizedName } ?? "Terminal"
+                    Text("\(host) · open \(Fmt.span(Date().timeIntervalSince(s.startedAt)))\(s.isOnPhone ? " · on your phone" : "")")
                         .foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -752,7 +766,8 @@ struct ConversationView: View {
     @ViewBuilder private func entry(_ e: Conversation.Entry) -> some View {
         switch e.kind {
         case .prompt, .reply:
-            Text(e.text)
+            // Claude writes markdown: `code`, **bold** and links show as such, not as raw marks.
+            Text((try? AttributedString(markdown: e.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(e.text))
                 .lineLimit(14)
                 .textSelection(.enabled)
                 .padding(.horizontal, 8).padding(.vertical, 4)
@@ -762,12 +777,14 @@ struct ConversationView: View {
                 .accessibilityLabel("\(e.kind == .prompt ? "You" : "Claude"): \(e.text)")
         case .tool, .command:
             HStack(spacing: 4) {
-                Image(systemName: e.kind == .tool ? "chevron.right" : "terminal").font(.system(size: 9, weight: .semibold))
+                Image(systemName: e.failed ? "xmark.circle.fill" : e.kind == .tool ? "chevron.right" : "terminal")
+                    .font(.system(size: e.failed ? 11 : 9, weight: .semibold))
                 Text(e.text).lineLimit(1).truncationMode(.middle)
+                if e.failed { Text("failed").font(.subheadline) }
             }
-            .font(.subheadline.monospaced()).foregroundStyle(.secondary)
+            .font(.subheadline.monospaced()).foregroundStyle(e.failed ? Tone.riskText : .secondary)
             .padding(.leading, 4)
-            .help(e.text)
+            .help(e.failed ? "\(e.text)\nIt failed or was turned down" : e.text)
         }
     }
 
@@ -1002,8 +1019,9 @@ struct UsageChart: View {
                         // With a forecast drawn, "reset" would sit on its "100% at …" label, so the line goes unlabelled.
                         RuleMark(x: .value("Reset", r)).foregroundStyle(Color.gray.opacity(0.45))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                            .annotation(position: .top, spacing: 2) {
-                                if eta == nil { Text("reset").font(.subheadline).foregroundStyle(.tertiary) }
+                            // Kept inside the chart: above the top line it was cut in half.
+                            .annotation(position: .top, spacing: 2, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                                if eta == nil { Text("reset").font(.subheadline).foregroundStyle(.secondary) }
                             }
                     }
                     ForEach(pieces) { p in
@@ -1038,8 +1056,8 @@ struct UsageChart: View {
                     AxisGridLine()
                     AxisValueLabel { if let n = v.as(Int.self) { Text("\(n)%") } }
                 } }
-                .padding(.top, 10)
-                .frame(height: 230)
+                .padding(.top, 22)
+                .frame(height: 242)
                 .mask {
                     GeometryReader { g in
                         Rectangle().frame(width: revealed ? g.size.width : 0).frame(maxWidth: .infinity, alignment: .leading)
@@ -1220,7 +1238,7 @@ struct ApprovalsTab: View {
             switch filter {
             case .all: true
             case .risky: e.risk != nil
-            case .denied: e.answer?.hasPrefix("Denied") == true
+            case .denied: Self.turnedDown(e)
             case .waits: e.kind == .wait
             }
         }.filter { q.isEmpty || [$0.name, $0.cwd, $0.asked ?? "", $0.answer ?? ""].contains { $0.lowercased().contains(q) } }
@@ -1237,9 +1255,9 @@ struct ApprovalsTab: View {
                 Button("Export CSV…") { export() }.disabled(model.log.isEmpty)
             }
             Table(rows) {
-                TableColumn("Time") { e in Text(e.at.timeIntervalSinceNow > -6 * 86400 ? Fmt.clock(e.at) : e.at.formatted(.dateTime.month(.abbreviated).day().hour().minute())).monospacedDigit().help(e.at.formatted(date: .abbreviated, time: .standard)) }
-                    .width(min: 70, ideal: 90)
-                TableColumn("Session") { e in Text(e.name).lineLimit(1).help(e.cwd) }.width(min: 90, ideal: 130)
+                TableColumn("Time") { e in Text(Self.time(e.at)).monospacedDigit().lineLimit(1).help(e.at.formatted(date: .abbreviated, time: .standard)) }
+                    .width(min: 96, ideal: 100)
+                TableColumn("Session") { e in Text(e.name).lineLimit(1).help(e.cwd) }.width(min: 90, ideal: 120)
                 TableColumn("Asked") { e in
                     HStack(spacing: 4) {
                         if let risk = e.risk { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.riskText).help("Risky: \(risk)") }
@@ -1247,14 +1265,14 @@ struct ApprovalsTab: View {
                     }
                     .help(e.asked ?? "")
                 }
-                .width(min: 160, ideal: 280)
+                .width(min: 160, ideal: 220)
                 TableColumn("Answer") { e in
-                    Text(e.answer ?? "").lineLimit(1).foregroundStyle(e.answer?.hasPrefix("Denied") == true ? Tone.riskText : .primary)
+                    Text(e.answer ?? "").lineLimit(1).foregroundStyle(Self.turnedDown(e) ? Tone.riskText : .primary).help(e.answer ?? "")
                 }
-                .width(min: 90, ideal: 150)
-                TableColumn("From") { e in Text(Self.place(e.via)).foregroundStyle(.secondary) }.width(min: 70, ideal: 90)
-                TableColumn("Waited") { e in Text(e.waited < 60 ? "\(Int(e.waited)) s" : Fmt.duration(e.waited)).monospacedDigit().foregroundStyle(.secondary) }
-                    .width(min: 50, ideal: 64)
+                .width(min: 90, ideal: 170)
+                TableColumn("From") { e in Text(Self.place(e.via)).lineLimit(1).foregroundStyle(.secondary) }.width(min: 70, ideal: 76)
+                TableColumn("Waited") { e in Text(Fmt.duration(e.waited)).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }
+                    .width(min: 50, ideal: 58)
             }
             .overlay {
                 if rows.isEmpty {
@@ -1267,6 +1285,14 @@ struct ApprovalsTab: View {
         }
         .padding(12)
     }
+
+    /// Today: the time. This week: the weekday. Older: "3 Dec, 15:30", short enough for the column.
+    static func time(_ d: Date) -> String {
+        if d.timeIntervalSinceNow > -6 * 86400 { return Fmt.clock(d) }
+        return d.formatted(.dateTime.day().month(.abbreviated)) + ", " + d.formatted(date: .omitted, time: .shortened)
+    }
+
+    static func turnedDown(_ e: LogEntry) -> Bool { e.answer.map { $0.hasPrefix("Denied") || $0.contains("didn't run") } ?? false }
 
     static func place(_ v: LogEntry.Via?) -> String {
         switch v {

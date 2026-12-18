@@ -40,7 +40,7 @@ struct SettingsView: View {
     @State private var report: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var old: [HistorySession] { model.closed.filter { $0.lastActive < Calendar.current.startOfDay(for: cutoff) } }
+    private var old: [HistorySession] { model.closedAll.filter { $0.lastActive < Calendar.current.startOfDay(for: cutoff) } }
     private var hooksBroken: Bool {
         model.health?["error"] != nil || Self.hookKeys.contains { model.health?[$0.0] as? String == "missing" }
     }
@@ -63,22 +63,28 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: Binding(get: { SettingsPage(rawValue: page) ?? .general }, set: { page = $0.rawValue })) {
             ForEach(SettingsPage.allCases) { p in
-                VStack(spacing: 0) {
-                    if hooksBroken && (p == .health || p == .general) { healthSummary.padding([.horizontal, .top], 20) }
-                    // Repair, Remove and Clean up report here too: the menu's banner isn't visible while Settings is open.
-                    BannerView(model: model).padding([.horizontal, .top], 20)
-                        .animation(Motion.spring(reduced: reduceMotion), value: model.banner?.id)
-                    Form {
-                        switch p {
-                        case .general: general
-                        case .notifications: notifications
-                        case .shortcuts: shortcuts
-                        case .storage: storage
-                        case .health: health
-                        case .about: about
+                Form {
+                    switch p {
+                    case .general: general
+                    case .notifications: notifications
+                    case .shortcuts: shortcuts
+                    case .storage: storage
+                    case .health: health
+                    case .about: about
+                    }
+                }
+                .formStyle(.grouped)
+                // An inset, so the form scrolls below these instead of under them.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if hooksBroken && (p == .health || p == .general) { healthSummary.padding([.horizontal, .top], 20) }
+                        // Repair, Remove and Clean up report here: the menu's banner isn't visible while Settings is open.
+                        // A session's banner (Stopped, Cleared…) belongs to the menu or Details, wherever it came from.
+                        if model.bannerFromSettings {
+                            BannerView(model: model).padding([.horizontal, .top], 20)
                         }
                     }
-                    .formStyle(.grouped)
+                    .animation(Motion.spring(reduced: reduceMotion), value: model.banner?.id)
                 }
                 .tabItem { Label(p.rawValue, systemImage: p.symbol) }
                 .tag(p)
@@ -87,7 +93,15 @@ struct SettingsView: View {
         .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
         .onAppear { updater.check() }
         .onChange(of: riskyWords) { Risk.saveCustom(riskyWords) }
-        .task { await model.checkHealth() }
+        // Health re-checks while it's on screen, so removing the hooks by hand shows within seconds.
+        .task(id: page) {
+            await model.checkHealth()
+            while page == SettingsPage.health.rawValue || page == SettingsPage.general.rawValue && hooksBroken {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { return }
+                await model.checkHooks()
+            }
+        }
         .task { await model.refreshStorage() }
     }
 
@@ -272,7 +286,7 @@ struct SettingsView: View {
     @ViewBuilder private var storage: some View {
         Section {
             if let st = model.storage {
-                StorageBar(parts: [("Conversations", st.conversations, Color.primary.opacity(0.7)), ("Scratchpads", st.scratchpads, Color.primary.opacity(0.42)), ("Undo backups", st.undoBackups, Color.primary.opacity(0.22))])
+                StorageBar(parts: [("Conversations", st.conversations, Color.teal), ("Scratchpads", st.scratchpads, Color.indigo), ("Undo backups", st.undoBackups, Color.brown)])
                 HStack {
                     Text(st.orphans.isEmpty ? "No leftovers."
                          : "\(Fmt.count(st.orphans.count, "leftover")) from deleted sessions · \(Fmt.bytes(st.orphanBytes))")
@@ -435,7 +449,9 @@ struct SettingsView: View {
 
         Section {
             LabeledContent("status.claude.com", value: "every few minutes, only while a session works or the menu is open")
-            LabeledContent("Anthropic's usage numbers", value: "at most every 10 minutes, when this Mac hasn't had a reply in 5 minutes or a limit just reset")
+            // Short enough for one line beside its label; the full rule is in the tooltip.
+            LabeledContent("Anthropic's usage numbers", value: "at most every 10 minutes, when replies don't bring them")
+                .help("Asked only when this Mac hasn't had a reply in 5 minutes, or a limit just reset. Otherwise the numbers come with Claude's replies.")
             LabeledContent("Updates", value: "git fetch, when you check")
         } header: { Text("What leaves your Mac") } footer: {
             Note("Nothing else. No account, no analytics, no server of ours. Everything else Heydot shows is read from files Claude Code already writes on this Mac.")
@@ -569,12 +585,13 @@ private struct ShortcutRecorder: View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             if e.keyCode == 53 { stop(restore: true); return nil }   // Esc
             guard let key = MenuHotkey(event: e) else {
-                problem = "Use two of ⌃ ⌥ ⌘ with a key (like ⌃⌥Space), or ⌘⇧ with a key."
+                // Say what was pressed and why it can't be used, not only what can.
+                problem = Self.whyNot(e)
                 NSSound.beep()
                 return nil
             }
             if key.takenBySystem {
-                problem = "macOS already uses \(key.title). Pick another one."
+                problem = "macOS already uses \(key.title) (System Settings → Keyboard → Keyboard Shortcuts). Pick another one, like ⌃⌥H."
                 NSSound.beep()
                 return nil
             }
@@ -583,6 +600,19 @@ private struct ShortcutRecorder: View {
             stop(restore: false)
             return nil
         }
+    }
+
+    private static func whyNot(_ e: NSEvent) -> String {
+        let f = e.modifierFlags
+        var pressed = ""
+        for (flag, symbol) in [(NSEvent.ModifierFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")] where f.contains(flag) {
+            pressed += symbol
+        }
+        pressed += e.keyCode == 49 ? "Space" : (e.charactersIgnoringModifiers ?? "").uppercased()
+        let why: String = e.keyCode == 49 && f.contains(.command)
+            ? "\(pressed) is Spotlight's, and one modifier key would take it from every app."
+            : "\(pressed) has one modifier key or none, so it would take that key from every app."
+        return why + " Use two of ⌃ ⌥ ⌘ with a key, like ⌃⌥H, or ⌘⇧ with a key."
     }
 
     private func stop(restore: Bool) {

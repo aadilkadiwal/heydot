@@ -81,8 +81,11 @@ public struct ActivityLog: Sendable {
             let safe = v.first.map { "=+-@\t\r".contains($0) } == true ? "'" + v : v
             return "\"\(safe.replacingOccurrences(of: "\"", with: "\"\""))\""
         }
+        // Local time with its offset, as the app shows it.
+        let time = ISO8601DateFormatter()
+        time.timeZone = .current
         let rows = entries.map { e in
-            [e.at.ISO8601Format(), e.kind.rawValue, e.name, e.cwd, e.tool ?? "", e.asked ?? "", e.answer ?? "", e.via?.rawValue ?? "", e.risk ?? "",
+            [time.string(from: e.at), e.kind.rawValue, e.name, e.cwd, e.tool ?? "", e.asked ?? "", e.answer ?? "", e.via?.rawValue ?? "", e.risk ?? "",
              String(Int(e.waited))].map(cell).joined(separator: ",")
         }
         return (["Time,Kind,Session,Folder,Tool,Asked,Answer,Answered from,Risk,Waited (s)"] + rows).joined(separator: "\n") + "\n"

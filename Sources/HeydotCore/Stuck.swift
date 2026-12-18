@@ -27,8 +27,13 @@ public struct Stuck: Equatable, Sendable {
     static func check(_ data: Data, now: Date) -> Stuck? {
         var commands: [String: String] = [:], runs: [Run] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {
-            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], o["isSidechain"] as? Bool != true,
-                  let parts = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], o["isSidechain"] as? Bool != true else { continue }
+            // A prompt you typed starts a new task: failures from the one before don't count against it.
+            if o["type"] as? String == "user", o["isMeta"] as? Bool != true, Self.isPrompt((o["message"] as? [String: Any])?["content"]) {
+                runs.removeAll()
+                continue
+            }
+            guard let parts = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
             let at = (o["timestamp"] as? String).flatMap(Date.iso) ?? now
             for p in parts {
                 switch p["type"] as? String {
@@ -50,6 +55,12 @@ public struct Stuck: Equatable, Sendable {
         guard same.count == repeats, same.allSatisfy({ $0.failed && normalized($0.error) == normalized(last.error) }),
               let first = same.first, last.at.timeIntervalSince(first.at) <= window else { return nil }
         return Stuck(command: last.command, error: last.error, times: repeats, first: first.at, last: last.at)
+    }
+
+    static func isPrompt(_ content: Any?) -> Bool {
+        if content is String { return true }
+        guard let parts = content as? [[String: Any]] else { return false }
+        return !parts.isEmpty && !parts.contains { $0["type"] as? String == "tool_result" }
     }
 
     /// The line that names the failure: the first one that reads like an error, else the last line of output.

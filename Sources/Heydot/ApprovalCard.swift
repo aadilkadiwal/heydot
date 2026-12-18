@@ -330,16 +330,23 @@ struct QuestionForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Indexed: two questions (or options) can share the same text.
-            ForEach(Array(questions.enumerated()), id: \.offset) { _, q in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(q.question).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                    ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in option(q, o, key: instant && i < 4 ? "\(i + 1)" : nil) }
-                    TextField("Other…", text: Binding(get: { other[q.question] ?? "" }, set: { other[q.question] = $0 }))
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { if instant, !answer(q).isEmpty { send([q.question: answer(q)]) } }
+            // Several questions scroll here, inside the card, so its header and countdown stay in sight.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Indexed: two questions (or options) can share the same text.
+                    ForEach(Array(questions.enumerated()), id: \.offset) { _, q in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(q.question).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                            ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in option(q, o, key: instant && i < 4 ? "\(i + 1)" : nil) }
+                            TextField("Other…", text: Binding(get: { other[q.question] ?? "" }, set: { other[q.question] = $0 }))
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { if instant, !answer(q).isEmpty { send([q.question: answer(q)]) } }
+                        }
+                    }
                 }
             }
+            .frame(maxHeight: 260)
+            .fixedSize(horizontal: false, vertical: true)
             if !instant {
                 HStack {
                     Spacer()

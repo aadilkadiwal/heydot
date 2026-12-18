@@ -139,16 +139,22 @@ struct MenuView: View {
             .animation(Motion.spring(reduced: reduceMotion), value: showingNew)
             .animation(Motion.spring(reduced: reduceMotion), value: only)
             .padding(.horizontal, 8).padding(.bottom, 8).padding(.top, 4)
+            // The ⌘K panel floats over the menu, so a short menu grows to hold it.
+            .frame(minHeight: actionsOpen ? min(StatusMenu.available, 470) : nil, alignment: .top)
             .frame(width: 370)
             // Rows leaving with a transition still count when the size is first measured, so the panel
             // also re-fits once the content's height settles (a filter used to leave empty space below).
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { totalHeight = $0; StatusMenu.fit() }
             .overlay(alignment: .top) {
                 if actionsOpen, let cursor {
-                    ZStack(alignment: .top) {
-                        Color.black.opacity(0.06).contentShape(Rectangle()).onTapGesture { closeActions() }
-                        ActionPanel(title: actionsTitle(cursor), actions: actions(for: cursor), close: closeActions)
-                            .padding(.horizontal, 24).padding(.top, 56)
+                    GeometryReader { g in
+                        ZStack(alignment: .top) {
+                            Color.black.opacity(0.06).contentShape(Rectangle()).onTapGesture { closeActions() }
+                            // Title, field and margins take about 100 points; the list gets the rest of the menu.
+                            ActionPanel(title: actionsTitle(cursor), actions: actions(for: cursor), close: closeActions,
+                                        maxListHeight: max(120, min(340, g.size.height - 56 - 100)))
+                                .padding(.horizontal, 24).padding(.top, 56)
+                        }
                     }
                     .transition(.opacity)
                 }
@@ -513,6 +519,19 @@ struct MenuView: View {
         return q.isEmpty || text.contains { $0.lowercased().contains(q) }
     }
 
+    /// A search result whose name and subtitle don't show the match says where it is: "Prompt: …invest in…".
+    private func hiddenMatch(shown: [String], in fields: [(label: String, text: String)]) -> AttributedString? {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, !shown.contains(where: { $0.localizedCaseInsensitiveContains(q) }),
+              let (label, text) = fields.first(where: { $0.text.localizedCaseInsensitiveContains(q) }),
+              let r = text.range(of: q, options: .caseInsensitive) else { return nil }
+        let flat = { (s: Substring) in s.replacingOccurrences(of: "\n", with: " ") }
+        let before = text[..<r.lowerBound].suffix(18), after = text[r.upperBound...].prefix(40)
+        let snippet = (before.count < text.distance(from: text.startIndex, to: r.lowerBound) ? "…" : "") + flat(before) + flat(text[r])
+            + flat(after) + (after.endIndex < text.endIndex ? "…" : "")
+        return AttributedString("\(label): ") + highlighted(snippet, q)
+    }
+
     private func matches(_ s: LiveSession) -> Bool {
         !searching || matches(model.displayName(s), s.cwd, s.sessionId, model.lastPrompt(s.sessionId))
     }
@@ -663,6 +682,10 @@ struct MenuView: View {
                     } else if place != nil || ActivityLine.isShown(s, model) {
                         ActivityLine(model: model, session: s, prefix: place)
                     }
+                    if let why = hiddenMatch(shown: [model.displayName(s), place ?? ""],
+                                             in: [("Prompt", model.lastPrompt(s.sessionId)), ("Folder", s.cwd), ("ID", s.sessionId)]) {
+                        Text(why).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 .help(s.cwd)
                 .accessibilityElement(children: .contain)
@@ -716,7 +739,7 @@ struct MenuView: View {
         case (false, .interactive): model.phoneOn(s)    // keeps running here too
         case (true, .interactive): model.phoneOff(s)    // keeps running here
         case (false, .background): confirm = .openWithPhone(s)
-        case (true, .background): confirm = .stop(s)    // phone is its only window
+        case (true, .background): confirm = .openWithPhone(s)    // phone is its only window: open it here too
         }
     }
 
@@ -809,7 +832,10 @@ struct MenuView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(highlighted(h.name, search)).font(.body.weight(open ? .semibold : .medium)).lineLimit(1)
                 if !open {
-                    Text(closedSubtitle(h))
+                    let subtitle = closedSubtitle(h)
+                    Text(hiddenMatch(shown: [h.name, subtitle], in: [("Prompt", h.lastPrompt ?? ""), ("First prompt", h.firstPrompt ?? ""),
+                                                                    ("Folder", h.cwd), ("ID", h.sessionId)])
+                         ?? highlighted(subtitle, search))
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         .help(h.cwd)
                 }
@@ -862,7 +888,7 @@ struct MenuView: View {
         case (true, .interactive): return "On your phone. Click to disconnect the phone. It keeps running here."
         case (false, .background): return s.isLeftover ? "Reopen it in \(TerminalApp.current.title) and on your phone"
                                                        : "Open in \(TerminalApp.current.title) and on your phone"
-        case (true, .background): return "Only on your phone. Click to stop it."
+        case (true, .background): return "Only on your phone. Click to open it in \(TerminalApp.current.title) too; it stays on your phone."
         }
     }
 
@@ -885,7 +911,8 @@ struct MenuView: View {
                 ConfirmRow(message: "Start fresh in the same window? You can undo it.",
                            confirmTitle: "Clear", cancel: { confirm = nil }) { confirm = nil; model.clearContext(s) }
             case .openWithPhone(let s):
-                ConfirmRow(message: "It runs without a window. Open it in \(TerminalApp.current.title) and on your phone?",
+                ConfirmRow(message: s.isOnPhone ? "It runs only on your phone. Open it in \(TerminalApp.current.title) too? It stays on your phone."
+                                                : "It runs without a window. Open it in \(TerminalApp.current.title) and on your phone?",
                            confirmTitle: "Open", cancel: { confirm = nil }) { confirm = nil; model.phoneOn(s) }
             case .renameLive(let s):
                 HStack(spacing: 8) {
@@ -956,7 +983,10 @@ struct MenuView: View {
     private var cardHint: String {
         guard case .card(let id) = cursor, let r = model.approvals.first(where: { $0.id == id }) else { return "↑↓ move · ⌘K actions" }
         switch r.kind {
-        case .question: return "↑↓ move · 1–\(min(4, r.questions.first?.options.count ?? 4)) pick an answer · ⏎ show"
+        case .question:
+            // Number keys answer only a single one-choice question.
+            guard r.questions.count == 1, r.questions[0].multiSelect == false else { return "↑↓ move · ⏎ show" }
+            return "↑↓ move · 1–\(min(4, r.questions[0].options.count)) pick an answer · ⏎ show"
         case .plan: return "↑↓ move · ⌘⏎ approve plan · ⌘K more · ⏎ show"
         case .permission:
             return r.risk == nil ? "⌘⏎ allow · ⌘⌫ deny · ⏎ show · ⌘K more" : "⌘⌫ deny · allowing it takes a click · ⏎ show"
@@ -1067,7 +1097,7 @@ struct MenuView: View {
         case (false, .interactive): return "Also open on phone"
         case (true, .interactive): return "Disconnect phone (keeps running)"
         case (false, .background): return "Open in \(TerminalApp.current.title) and on your phone"
-        case (true, .background): return "Stop it (it's only on your phone)…"
+        case (true, .background): return "Open in \(TerminalApp.current.title) too (stays on your phone)…"
         }
     }
 
@@ -1127,6 +1157,9 @@ struct NewSessionPanel: View {
     @State private var prompt = ""
     @State private var later = false
     @State private var keepAwake = true
+    /// Claude Code's trust for the picked folder; nil while unknown.
+    @State private var trusted: Bool?
+    @State private var starting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1139,15 +1172,30 @@ struct NewSessionPanel: View {
                 Button("Other folder…") { browse() }.controlSize(.small)
             }
             if isRepo, let folder {
-                Toggle(isOn: $worktree) {
+                // The switch has its own column at the right edge; the preview takes two lines, each cut in the middle
+                // rather than broken at a hyphen.
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Work in a new worktree")
-                        Text(worktree ? "\(name.isEmpty ? "A new branch" : "Branch worktree-\(ClaudeCLI.ShellLine.slug(name))") in \(Fmt.folderTitle(folder))/.claude/worktrees"
-                                      : "Its own branch and folder, away from your checkout")
-                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Group {
+                            if worktree {
+                                Text(name.isEmpty ? "A new branch" : "Branch worktree-\(ClaudeCLI.ShellLine.slug(name))")
+                                Text("In \(Fmt.folderTitle(folder))/.claude/worktrees")
+                            } else {
+                                Text("Its own branch and folder, away from your checkout")
+                            }
+                        }
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
+                    Spacer(minLength: 8)
+                    Toggle("Work in a new worktree", isOn: $worktree).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(trusted == false)
                 }
-                .toggleStyle(.switch).controlSize(.small)
+            }
+            if trusted == false, let folder {
+                Label("Claude Code hasn't been opened in \(Fmt.folderTitle(folder)) yet. Open it in \(TerminalApp.current.title) once and accept its trust question; until then a worktree or a phone start can't begin there.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(Tone.warnText).fixedSize(horizontal: false, vertical: true)
             }
             Text("Name").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             TextField("Optional, like fix-login", text: $name).textFieldStyle(.roundedBorder)
@@ -1170,8 +1218,11 @@ struct NewSessionPanel: View {
                 .toggleStyle(.switch).controlSize(.small)
             }
             HStack {
-                Button { start(phone: true) } label: { Label(later ? "Queue for phone" : "Start on phone", systemImage: "iphone") }
+                Button { start(phone: true) } label: {
+                    if starting { ProgressView().controlSize(.small) } else { Label(later ? "Queue for phone" : "Start on phone", systemImage: "iphone") }
+                }
                     .help(later ? "Starts in the background with phone access at the reset" : "Opens no window here. It shows up in the Claude app a few seconds later.")
+                    .disabled(trusted == false)
                 Spacer()
                 Button { start(phone: false) } label: { Label(later ? "Queue for \(TerminalApp.current.title)" : "Open in \(TerminalApp.current.title)", systemImage: later ? "clock" : "terminal") }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -1181,18 +1232,26 @@ struct NewSessionPanel: View {
         .padding(8)
         .onAppear { folder = folder ?? model.recentFolders.first; worktree = false }
         .task(id: folder) {
-            guard let f = folder else { isRepo = false; return }
-            isRepo = await Task.detached { Git.branch(f) != nil }.value
+            guard let f = folder else { isRepo = false; trusted = nil; return }
+            (isRepo, trusted) = await Task.detached { (Git.branch(f) != nil, Trust.isTrusted(f)) }.value
+            if trusted == false { worktree = false }
         }
     }
 
     private func start(phone: Bool) {
         guard let folder else { return }
-        let w = isRepo && worktree
+        let w = isRepo && worktree && trusted != false
         if later && model.limitHit != nil {
             model.queueStart(folder: folder, name: name, prompt: prompt, worktree: w, phone: phone, keepAwake: keepAwake)
         } else if phone {
-            model.newOnPhone(folder: folder, name: name, worktree: w, prompt: prompt)
+            // The form stays until it has started, so a failure keeps the name and first prompt you typed.
+            starting = true
+            Task {
+                let ok = await model.newOnPhone(folder: folder, name: name, worktree: w, prompt: prompt)
+                starting = false
+                if ok { isShown = false; (name, prompt, later) = ("", "", false) }
+            }
+            return
         } else {
             model.newInTerminal(folder: folder, name: name, worktree: w, prompt: prompt)
         }
@@ -1265,7 +1324,9 @@ struct BannerView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
             // Counts down only while shown and not pointed at, so Undo is still there when you reach for it.
             .task(id: b.id) {
-                guard !b.isError || b.hint else { return }
+                // A blocking error stays until it's fixed; other errors go once read, so a stale one
+                // ("has something typed") doesn't outlive the problem.
+                guard !b.blocking else { return }
                 left = b.lifetime
                 while left > 0 {
                     try? await Task.sleep(nanoseconds: 100_000_000)
@@ -1306,16 +1367,45 @@ struct DeleteConfirm: View {
                     onDone()
                 }
             }
-            if !files.isEmpty {
-                DisclosureGroup(isExpanded: $showFiles) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(files) { fileRow($0) }
-                        Text("These are files Claude created with its Write tool. Only the ones you tick are deleted.")
-                            .font(.subheadline).foregroundStyle(.secondary)
+            // Several at once (Clean up): which ones, so nothing is deleted unseen.
+            if sessions.count > 1 {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(sessions) { h in
+                            HStack(spacing: 6) {
+                                Text(h.name == h.shortId ? "Empty session \(h.shortId)" : h.name).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(Fmt.folderTitle(h.cwd)).lineLimit(1).foregroundStyle(.secondary)
+                                Text(Fmt.ago(h.lastActive)).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
+                            }
+                        }
                     }
-                    .padding(.top, 2)
+                }
+                .font(.subheadline)
+                .frame(height: min(CGFloat(sessions.count) * 19, 116))
+            }
+            if !files.isEmpty {
+                Button {
+                    showFiles.toggle()
                 } label: {
-                    Text("Files this session created in \(Fmt.folderTitle(sessions[0].cwd)) (\(files.count))")
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(showFiles ? 90 : 0))
+                        Text("Files this session created in \(Fmt.folderTitle(sessions[0].cwd)) (\(files.count))")
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // A fixed height: a list that grew with its files raised the window's minimum height past the screen,
+                // which pushed Details under its title bar until Heydot quit.
+                if showFiles {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(files) { fileRow($0) }
+                        }
+                    }
+                    .frame(height: min(CGFloat(files.count) * 22, 132))
+                    Text("These are files Claude created with its Write tool. Only the ones you tick are deleted.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1362,6 +1452,7 @@ struct ActionPanel: View {
     let title: String
     let actions: [RowAction]
     let close: () -> Void
+    var maxListHeight: CGFloat = 300
     @State private var query = ""
     @State private var index = 0
     @FocusState private var focused: Bool
@@ -1390,21 +1481,25 @@ struct ActionPanel: View {
                 Text(actions.isEmpty ? "Nothing to do here right now." : "No matching action.")
                     .font(.callout).foregroundStyle(.secondary).padding(12)
             } else {
-                ScrollView {
-                    VStack(spacing: 1) {
-                        ForEach(Array(list.enumerated()), id: \.offset) { i, a in
-                            if a.destructive && i > 0 && !list[i - 1].destructive { Divider().padding(.vertical, 3).padding(.horizontal, 6) }
-                            Button { index = i; run(list) } label: {
-                                row(a, selected: i == index).contentShape(Rectangle())
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 1) {
+                            ForEach(Array(list.enumerated()), id: \.offset) { i, a in
+                                if a.destructive && i > 0 && !list[i - 1].destructive { Divider().padding(.vertical, 3).padding(.horizontal, 6) }
+                                Button { index = i; run(list) } label: {
+                                    row(a, selected: i == index).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { if $0 { index = i } }
+                                .id(i)
                             }
-                            .buttonStyle(.plain)
-                            .onHover { if $0 { index = i } }
                         }
+                        .padding(4)
                     }
-                    .padding(4)
+                    .frame(maxHeight: maxListHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: index) { _, i in proxy.scrollTo(i) }
                 }
-                .frame(maxHeight: 300)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .background(RoundedRectangle(cornerRadius: Radius.panel).fill(Color(nsColor: .windowBackgroundColor)))

@@ -42,10 +42,85 @@ public enum ClaudeSettings {
             }
             obj = o
         }
+        let text = (try? String(contentsOf: paths.settingsFile, encoding: .utf8)) ?? ""
         obj[key] = value
-        let out = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        // Your formatting and key order stay: only this key's value changes in the text. If that can't be done safely
+        // (or the result reads back differently), the whole file is written out instead.
+        let out = try edited(text, key: key, value: value).flatMap { new -> Data? in
+            let data = Data(new.utf8)
+            guard let back = try? JSONSerialization.jsonObject(with: data) as? NSDictionary, back.isEqual(to: obj) else { return nil }
+            return data
+        } ?? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         // Through a symlinked settings.json (dotfiles), not over the link.
         try out.write(to: paths.settingsFile.resolvingSymlinksInPath(), options: .atomic)
+    }
+
+    /// Sets, adds or removes one top-level key with a plain value, leaving the rest of the text as it was.
+    static func edited(_ text: String, key: String, value: Any?) -> String? {
+        let chars = Array(text.utf16)
+        var rendered: String?
+        if let value {
+            guard let d = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return nil }
+            rendered = String(decoding: d, as: UTF8.self)
+        }
+        // Walk the text once: where the object opens, and where this key's value starts and ends at the top level.
+        var depth = 0, i = 0, open: Int?, lastKeyLine: (start: Int, sep: String)?
+        var found: (keyStart: Int, valueStart: Int, valueEnd: Int)?
+        func skipSpace(_ j: Int) -> Int { var j = j; while j < chars.count, [32, 9, 10, 13].contains(chars[j]) { j += 1 }; return j }
+        func stringEnd(_ j: Int) -> Int { var j = j + 1; while j < chars.count, chars[j] != 34 { if chars[j] == 92 { j += 1 }; j += 1 }; return j }
+        while i < chars.count {
+            switch chars[i] {
+            case 34:
+                let end = stringEnd(i)
+                let colon = skipSpace(end + 1)
+                if depth == 1, colon < chars.count, chars[colon] == 58 {
+                    let name = String(decoding: chars[(i + 1)..<min(end, chars.count)], as: UTF16.self)
+                    lastKeyLine = (i, String(decoding: chars[(end + 1)..<skipSpace(colon + 1)], as: UTF16.self))
+                    if name == key {
+                        let vs = skipSpace(colon + 1)
+                        guard vs < chars.count, chars[vs] != 123, chars[vs] != 91 else { return nil }   // objects and arrays: rewrite
+                        var ve = chars[vs] == 34 ? stringEnd(vs) + 1 : vs
+                        if chars[vs] != 34 { while ve < chars.count, ![44, 125, 32, 9, 10, 13].contains(chars[ve]) { ve += 1 } }
+                        found = (i, vs, ve)
+                    }
+                    i = colon
+                } else { i = end }
+            case 123, 91:
+                if depth == 0 && chars[i] == 123 { open = i }
+                depth += 1
+            case 125, 93: depth -= 1
+            default: break
+            }
+            i += 1
+        }
+        let str = { (a: Int, b: Int) in String(decoding: chars[a..<b], as: UTF16.self) }
+        if let f = found {
+            if let rendered { return str(0, f.valueStart) + rendered + str(f.valueEnd, chars.count) }
+            // Removing: the key's whole line and one comma, before or after it.
+            var a = f.keyStart, b = f.valueEnd
+            let next = skipSpace(b)
+            if next < chars.count, chars[next] == 44 { b = next + 1 } else {
+                var c = a - 1
+                while c >= 0, [32, 9, 10, 13].contains(chars[c]) { c -= 1 }
+                if c >= 0, chars[c] == 44 { a = c }
+            }
+            while a > 0, [32, 9].contains(chars[a - 1]) { a -= 1 }
+            if a > 0, chars[a - 1] == 10, b < chars.count, chars[b] == 10 { b += 1 }
+            return str(0, a) + str(b, chars.count)
+        }
+        guard let rendered else { return text }
+        guard let open else { return nil }
+        // Added as the first key, with the file's own indent and separator.
+        let sep = lastKeyLine?.sep ?? ": "
+        var indent = "  "
+        if let k = lastKeyLine?.start {
+            var a = k
+            while a > 0, [32, 9].contains(chars[a - 1]) { a -= 1 }
+            indent = str(a, k)
+        }
+        let rest = skipSpace(open + 1)
+        let empty = rest < chars.count && chars[rest] == 125
+        return str(0, open + 1) + "\n\(indent)\"\(key)\"\(sep)\(rendered)" + (empty ? "\n" : ",") + str(open + 1, chars.count)
     }
 }
 

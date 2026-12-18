@@ -55,7 +55,9 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
         case .permission:
             detail = summary(tool: tool, input: input)
             if tool == "Bash" { risk = Risk.of(command: detail) }
-            else if let path = (input["file_path"] ?? input["notebook_path"]) as? String { risk = Risk.of(editing: path, cwd: cwd) }
+            // Reading outside the project isn't risky: Claude Code offers to allow that folder, and so does the card.
+            else if ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(tool),
+                    let path = (input["file_path"] ?? input["notebook_path"]) as? String { risk = Risk.of(editing: path, cwd: cwd) }
         case .plan: detail = input["plan"] as? String ?? ""
         case .question: detail = ""
         }
@@ -91,6 +93,10 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
             return ([path] + out).joined(separator: "\n")
         }
         if let url = input["url"] as? String { return url }
+        if let qs = input["questions"] as? [[String: Any]], let q = qs.first?["question"] as? String {
+            return qs.count > 1 ? "\(q) (+\(qs.count - 1) more)" : q
+        }
+        if tool == "ExitPlanMode" { return "Plan" }
         guard !input.isEmpty, let d = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "" }
         return String(decoding: d, as: UTF8.self)
     }

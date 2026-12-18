@@ -337,10 +337,12 @@ public struct ClaudeCLI: Sendable {
         NSAppleScript(source: app.script(line))?.executeAndReturnError(&error)
         if let error {
             let msg = error[NSAppleScript.errorMessage] as? String ?? "unknown error"
-            let denied = (error[NSAppleScript.errorNumber] as? Int) == -1743
-            throw Failure.failed(denied
-                ? "Heydot isn't allowed to control \(app.title). Turn it on in System Settings → Privacy & Security → Automation."
-                : "Couldn't open \(app.title): \(msg)")
+            switch error[NSAppleScript.errorNumber] as? Int {
+            case -1743: throw Failure.failed("Heydot isn't allowed to control \(app.title). Turn it on in System Settings → Privacy & Security → Automation.")
+            // An unanswered permission prompt shows as a timeout.
+            case -1712: throw Failure.failed("\(app.title) didn't answer. If macOS is asking whether Heydot may control \(app.title), click Allow, then try again.")
+            default: throw Failure.failed("Couldn't open \(app.title): \(msg)")
+            }
         }
     }
 
