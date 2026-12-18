@@ -1397,7 +1397,7 @@ struct DeleteConfirm: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(showFiles ? 90 : 0))
-                        Text("Files this session created in \(Fmt.folderTitle(sessions[0].cwd)) (\(files.count))")
+                        Text("Files this session created (\(files.count))")
                     }
                     .contentShape(Rectangle())
                 }
