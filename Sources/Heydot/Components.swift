@@ -403,7 +403,7 @@ struct LastHourBar: View {
             model.live.first { $0.sessionId == id }.map { Part(id: id, name: model.displayName($0), points: h.mine * Double(n) / sum, color: colors[id] ?? .teal) }
         }
         if parts.isEmpty && h.mine > 0 { parts = [Part(id: "mac", name: "This Mac", points: h.mine, color: .teal)] }
-        if h.others > 0 { parts.append(Part(id: "others", name: "Other Macs on your account", points: h.others, color: Color.secondary.opacity(0.6))) }
+        if h.others > 0 { parts.append(Part(id: "others", name: "Other devices: phone, web, other computers", points: h.others, color: Color.secondary.opacity(0.6))) }
         return parts.filter { $0.points > 0 }
     }
 
@@ -421,7 +421,7 @@ struct LastHourBar: View {
                     HStack(spacing: 4) {
                         Text("Last hour").fontWeight(.semibold)
                         Text(open ? "+\(Int(total.rounded()))% of the 5-hour limit"
-                             : "+\(Int(total.rounded()))% · \([sessions > 0 ? Fmt.count(sessions, "session") : nil, others ? "other Macs" : nil].compactMap { $0 }.joined(separator: " + "))")
+                             : "+\(Int(total.rounded()))% · \([sessions > 0 ? Fmt.count(sessions, "session") : nil, others ? "other devices" : nil].compactMap { $0 }.joined(separator: " + "))")
                             .foregroundStyle(.secondary).lineLimit(1)
                         if collapsible {
                             Spacer(minLength: 4)

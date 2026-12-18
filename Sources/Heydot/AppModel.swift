@@ -173,6 +173,7 @@ final class AppModel {
     /// Sessions whose plan was approved with "auto-accept edits": applied at their next edit prompt.
     private var autoAcceptEdits = Set<String>()
     private var lastAccountFetch = Date.distantPast
+    private var lastLoginLook = Date.distantPast
     private var lastBusyHere: Date?
     private var lastReplyHere: Date?
     private var accountBackoff: TimeInterval = 0
@@ -350,8 +351,8 @@ final class AppModel {
     var usageNote: String? {
         let h = lastHour
         guard h.others >= 1 else { return nil }
-        if h.mine == 0 { return "All of the last hour's use came from another Mac on your account" }
-        return "\(h.others >= h.mine ? "Most" : "Some") of the last hour's use came from another Mac on your account"
+        if h.mine == 0 { return "All of the last hour's use came from another device: your phone, the web or another computer" }
+        return "\(h.others >= h.mine ? "Most" : "Some") of the last hour's use came from another device: your phone, the web or another computer"
     }
 
     // The one that resets last is when work can go on. It counts as used up for a minute past its
@@ -728,6 +729,11 @@ final class AppModel {
         // it with those, so the file's date says nothing: a reading is as new as the last reply on this Mac.
         let asOf = [lastBusyHere, lastReplyHere].compactMap { $0 }.max()
         let local = UsageSnapshot.load(paths).map { s in asOf.map { s.dated(min(s.updatedAt, $0)) } ?? s }
+        // Expired: look each minute whether Claude Code has renewed it, and check straight away once it has.
+        if accountStatus == .expired, Date().timeIntervalSince(lastLoginLook) >= 60 {
+            lastLoginLook = Date()
+            if await Task.detached(operation: { AccountUsage.loginValid }).value { lastAccountFetch = .distantPast }
+        }
         if UsageCheck.due(now: Date(), lastCheck: lastAccountFetch, backoff: accountBackoff, localAsOf: asOf,
                           reset: passedReset, screenOff: Power.shared.screenOff) {
             lastAccountFetch = Date()
@@ -735,12 +741,12 @@ final class AppModel {
             // ponytail: the endpoint allows about one request per 10 minutes per login (measured); Claude Code's
             // own /usage shares it, so ask at most that often and back off further after a 429.
             accountBackoff = r == .rateLimited ? min(max(accountBackoff * 2, 1200), 1800) : 0
-            // Claude Code renews its own login; asking it for the auth status lets it do that while nobody uses it here.
-            if r == .expired, let cli, Date().timeIntervalSince(lastLoginCheck) > 600 {
+            if r == .expired, Date().timeIntervalSince(lastLoginCheck) > 600 {
                 lastLoginCheck = Date()
-                _ = try? await cli.run(["auth", "status"], timeout: 20)
-                r = await AccountUsage.fetch()
+                if await AccountUsage.renewLogin() { r = await AccountUsage.fetch() }
             }
+            // A first failure is usually Wi-Fi not back after waking: try again in a minute, not ten. Repeated ones wait.
+            if r == .failed, accountStatus != .failed { lastAccountFetch = Date().addingTimeInterval(60 - UsageCheck.gap) }
             if r != accountStatus { accountStatus = r }
         }
         // Both cover every Mac on the login; the newer reading wins.
@@ -784,7 +790,7 @@ final class AppModel {
         }
         if !historyLoaded {
             historyLoaded = true
-            // Which sessions here were active decides whether alerts blame another Mac, so read that first.
+            // Which sessions here were active decides whether alerts blame another device, so read that first.
             await refreshRecentUse()
             recheckLimits()
         }

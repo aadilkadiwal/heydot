@@ -173,6 +173,59 @@ public enum AccountUsage {
         return UsageSnapshot(windows: windows, model: nil, updatedAt: Date())
     }
 
+    /// Claude Code has renewed its login since a check found it expired.
+    public static var loginValid: Bool { token().map { $0.expires > Date() } ?? false }
+
+    static let service = "Claude Code-credentials"
+    static let lock = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/.oauth_refresh.lock")
+
+    /// Claude Code renews its ~8-hour login only while a session works, so after a day of Claude only on the phone or
+    /// the web nothing could be checked. This renews it the way Claude Code does and saves it back where Claude Code
+    /// keeps it, so Claude Code picks up the new login too.
+    /// Only for a login that has been expired a while: a working session renews before expiry, so none is mid-renewal.
+    /// Claude Code's own renewal lock is taken too, and the login is read again under it.
+    public static func renewLogin() async -> Bool {
+        guard let item = keychainItem(), let auth = item.json["claudeAiOauth"] as? [String: Any],
+              let refresh = auth["refreshToken"] as? String, let ms = (auth["expiresAt"] as? NSNumber)?.doubleValue,
+              Date(timeIntervalSince1970: ms / 1000) < Date().addingTimeInterval(-120) else { return false }
+        guard (try? FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)) != nil else { return false }
+        defer { try? FileManager.default.removeItem(at: lock) }
+        guard let again = keychainItem(), (again.json["claudeAiOauth"] as? [String: Any])?["refreshToken"] as? String == refresh else {
+            return true   // renewed by Claude Code meanwhile
+        }
+        var req = URLRequest(url: URL(string: "https://platform.claude.com/v1/oauth/token")!, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "grant_type": "refresh_token", "refresh_token": refresh, "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e"])
+        guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
+              let r = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let access = r["access_token"] as? String,
+              let expiresIn = (r["expires_in"] as? NSNumber)?.doubleValue else { return false }
+        var newAuth = auth
+        newAuth["accessToken"] = access
+        if let next = r["refresh_token"] as? String { newAuth["refreshToken"] = next }
+        newAuth["expiresAt"] = Int((Date().timeIntervalSince1970 + expiresIn) * 1000)
+        if let scope = r["scope"] as? String { newAuth["scopes"] = scope.split(separator: " ").map(String.init) }
+        var json = item.json
+        json["claudeAiOauth"] = newAuth
+        guard let out = try? JSONSerialization.data(withJSONObject: json) else { return false }
+        // Through stdin, as hex, so the login never shows in a process list and needs no quoting.
+        let hex = out.map { String(format: "%02x", $0) }.joined()
+        let line = "add-generic-password -U -a \"\(item.account)\" -s \"\(service)\" -X \(hex)\n"
+        let saved = try? await Subprocess.run(URL(fileURLWithPath: "/usr/bin/security"), ["-i"], input: Data(line.utf8), timeout: 10)
+        return saved?.status == 0 && keychainItem()?.json["claudeAiOauth"].flatMap { ($0 as? [String: Any])?["accessToken"] as? String } == access
+    }
+
+    static func keychainItem() -> (account: String, json: [String: Any])? {
+        let security = URL(fileURLWithPath: "/usr/bin/security")
+        guard let attrs = try? Subprocess.run(security, ["find-generic-password", "-s", service], timeout: 10), attrs.status == 0,
+              let account = String(decoding: attrs.output, as: UTF8.self).components(separatedBy: "\"acct\"<blob>=\"").dropFirst().first?
+                .components(separatedBy: "\"").first,
+              let secret = try? Subprocess.run(security, ["find-generic-password", "-s", service, "-w"], timeout: 10), secret.status == 0,
+              let json = try? JSONSerialization.jsonObject(with: secret.output) as? [String: Any] else { return nil }
+        return (account, json)
+    }
+
     static func token() -> (token: String, expires: Date)? {
         let keychain = try? Subprocess.run(URL(fileURLWithPath: "/usr/bin/security"),
                                            ["find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10)

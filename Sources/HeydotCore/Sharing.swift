@@ -82,7 +82,7 @@ public enum SharedUse {
         public var total: Double { mine + others }
     }
 
-    // ponytail: a rise while both Macs were busy counts as this Mac's, so other Macs are undercounted then.
+    // ponytail: a rise while this Mac and another device were both busy counts as this Mac's, so other devices are undercounted then.
     public static func split(_ samples: [UsageSample], key: String, since: Date, activeMinutes: Set<Int>) -> Split {
         let s = samples.filter { $0.key == key }.sorted { $0.at < $1.at }
         var out = Split()
