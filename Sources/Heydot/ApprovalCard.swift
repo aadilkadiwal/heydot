@@ -22,7 +22,7 @@ struct ApprovalCard: View {
     private var tint: Color {
         switch outcome {
         case .deny, .denyWith: Tone.risky
-        case .allow, .acceptEdits, .allowDirectories, .answers: Tone.done
+        case .allow, .acceptEdits, .planAskingEdits, .allowDirectories, .answers: Tone.done
         case .terminal: .secondary
         case nil: risk == nil ? Tone.waiting : Tone.risky
         }
@@ -43,7 +43,7 @@ struct ApprovalCard: View {
 
     private var sentence: String {
         switch request.kind {
-        case .permission: return "\(name) wants to \(request.toolName == "Bash" ? "run" : "use") \(request.toolName)"
+        case .permission: return "\(name) wants to \(request.toolName == "Bash" ? "run" : "use") \(request.toolTitle)"
         case .plan: return "\(name) has a plan for you"
         case .question: return "\(name) asks"
         }
@@ -175,6 +175,7 @@ struct ApprovalCard: View {
              : scope == .session ? "Allowed for this session" : scope == .project ? "Always allowed in \(Fmt.folderTitle(request.cwd))" : "Always allowed in every project",
              "checkmark.circle.fill", Tone.okText)
         case .acceptEdits: ("Allowed", "checkmark.circle.fill", Tone.okText)
+        case .planAskingEdits: ("Plan approved", "checkmark.circle.fill", Tone.okText)
         case .allowDirectories: ("Allowed \(request.directoryLabel ?? "the folder") for this session", "checkmark.circle.fill", Tone.okText)
         case .terminal: ("Answered in the terminal", "terminal.fill", .secondary)
         }

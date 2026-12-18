@@ -15,10 +15,9 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public let weekly: Double?
     public let resetsAt: Date?
     public let sessions: [Session]
-    public let updatedAt: Date
 
-    public init(fiveHour: Double?, weekly: Double?, resetsAt: Date?, sessions: [Session], updatedAt: Date) {
-        (self.fiveHour, self.weekly, self.resetsAt, self.sessions, self.updatedAt) = (fiveHour, weekly, resetsAt, sessions, updatedAt)
+    public init(fiveHour: Double?, weekly: Double?, resetsAt: Date?, sessions: [Session]) {
+        (self.fiveHour, self.weekly, self.resetsAt, self.sessions) = (fiveHour, weekly, resetsAt, sessions)
     }
 
     public var waiting: Int { sessions.filter { $0.state == .waiting }.count }

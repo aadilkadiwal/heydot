@@ -55,7 +55,7 @@ def ask(kind, payload, held=None):
     # Held: Claude Code shows nothing while we wait, so the wait is short and Heydot counts it down.
     held = kind != "permission" if held is None else held
     wait = QUESTION_WAIT if held else WAIT
-    message = {"kind": kind, "pid": os.getppid(), "payload": payload}
+    message = {"kind": kind, "payload": payload}
     if held:
         message["wait"] = wait
     return send(message, wait=wait)
@@ -105,7 +105,10 @@ def dialog(tool, payload):
     if not reply:
         return
     if tool == "ExitPlanMode" and reply.get("decision") == "allow":
-        out("PermissionRequest", {"decision": {"behavior": "allow", "updatedInput": tool_input}})
+        decision = {"behavior": "allow", "updatedInput": tool_input}
+        if reply.get("mode") == "default":
+            decision["updatedPermissions"] = [{"type": "setMode", "mode": "default", "destination": "session"}]
+        out("PermissionRequest", {"decision": decision})
     elif tool == "ExitPlanMode" and reply.get("decision") == "deny":
         out("PermissionRequest", {"decision": {"behavior": "deny", "message": denied(reply)}})
     elif tool == "AskUserQuestion":
@@ -132,7 +135,9 @@ def question(payload):
     # Both tools need updatedInput along with the allow, or the terminal dialog shows anyway.
     if tool == "ExitPlanMode":
         reply = ask("plan", payload)
-        if reply and reply.get("decision") == "allow":
+        # A bare allow here puts back the mode from before plan mode (accept edits, if Shift+Tab passed through it), and
+        # this hook can't set one. Left unanswered, Claude Code asks the permission hook, which Heydot answers at once.
+        if reply and reply.get("decision") == "allow" and reply.get("mode") != "default":
             out("PreToolUse", {"permissionDecision": "allow", "updatedInput": tool_input})
     elif tool == "AskUserQuestion":
         reply = ask("question", payload)
@@ -170,13 +175,13 @@ def guard(payload):
 
 
 def event(name, payload):
-    keep = ("session_id", "cwd", "tool_name", "tool_input", "agent_id", "permission_mode")
+    keep = ("session_id", "tool_name", "tool_input", "agent_id", "permission_mode")
     data = {k: payload[k] for k in keep if k in payload}
     # Only a question's answers: other tools' output can be large and isn't needed.
     response = payload.get("tool_response")
     if payload.get("tool_name") == "AskUserQuestion" and isinstance(response, dict) and isinstance(response.get("answers"), dict):
         data["tool_response"] = {"answers": response["answers"]}
-    send({"kind": "event", "event": name, "pid": os.getppid(), "payload": data})
+    send({"kind": "event", "event": name, "payload": data})
 
 
 def load(path):
@@ -298,8 +303,10 @@ def check():
     ok = all(sum(1 for g in listed(have.get(e)) for h in (listed(g.get("hooks")) if isinstance(g, dict) else []) if ours(h)) == len(groups)
              for e, groups in claude_hooks().items())
     line = settings.get("statusLine") if isinstance(settings.get("statusLine"), dict) else {}
-    report = {"claude": "ok" if ok else "missing"}
-    report["statusLine"] = "ok" if line.get("command") == shlex.quote(os.path.join(DATA, "statusline-tap.sh")) else "missing"
+    tap = os.path.join(DATA, "statusline-tap.sh")
+    # Listed but deleted: Claude Code runs nothing and nothing reaches Heydot.
+    report = {"claude": "ok" if ok and os.path.exists(HOOK) else "missing"}
+    report["statusLine"] = "ok" if line.get("command") == shlex.quote(tap) and os.path.exists(tap) else "missing"
     print(json.dumps(report))
 
 

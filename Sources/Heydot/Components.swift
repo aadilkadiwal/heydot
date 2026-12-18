@@ -253,6 +253,8 @@ struct HoverRow<Content: View>: View {
         .focusEffectDisabled()
         .onKeyPress(.return) { (open ?? action)(); return .handled }
         .onKeyPress(.space) { action(); return .handled }
+        // Its own buttons (phone, compact, stop) stay separate elements, or a VoiceOver press on them goes to the row.
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { action() }
         .accessibilityAction(named: "Open") { (open ?? action)() }

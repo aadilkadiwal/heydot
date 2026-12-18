@@ -29,28 +29,51 @@ public enum TerminalApp: String, CaseIterable, Identifiable, Sendable {
     public static var current: TerminalApp { TerminalApp(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .iterm }
 
     /// A new tab (iTerm, Ghostty) or window (Terminal) running `line` in the user's own shell,
-    /// so the shell stays when Claude exits.
-    func script(_ line: String) -> String {
+    /// so the shell stays when Claude exits. In iTerm it joins the window already holding one of `near`
+    /// (the project's other sessions), else gets its own window rather than whichever one is in front.
+    func script(_ line: String, near ttys: [String] = []) -> String {
         let l = ClaudeCLI.appleScriptEscape(line)
         switch self {
         case .iterm:
+            let list = ttys.map { "\"\(ClaudeCLI.appleScriptEscape($0))\"" }.joined(separator: ", ")
             return """
             tell application "iTerm"
                 activate
-                if current window is missing value then
+                set w to missing value
+                set near to {\(list)}
+                repeat with aw in windows
+                    repeat with t in tabs of aw
+                        repeat with s in sessions of t
+                            if near contains (tty of s) then set w to aw
+                        end repeat
+                    end repeat
+                end repeat
+                if w is missing value then
                     set w to (create window with default profile)
                 else
-                    set w to current window
+                    select w
                     tell w to create tab with default profile
                 end if
                 tell current session of w to write text "\(l)"
             end tell
             """
         case .terminal:
+            // Launching Terminal opens its own window, so a cold start types into that one instead of adding a second.
             return """
+            set wasRunning to application "Terminal" is running
             tell application "Terminal"
                 activate
-                do script "\(l)"
+                if not wasRunning then
+                    repeat 20 times
+                        if (count of windows) > 0 then exit repeat
+                        delay 0.1
+                    end repeat
+                end if
+                if wasRunning or (count of windows) is 0 then
+                    do script "\(l)"
+                else
+                    do script "\(l)" in window 1
+                end if
             end tell
             """
         case .ghostty:

@@ -65,7 +65,8 @@ ok "Built"
 step "Installing the app"
 DEST="/Applications"
 [ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
-pkill -x Heydot 2>/dev/null && sleep 1 || true
+# -a: when Update now runs this, Heydot is our parent, and pkill skips its own ancestors otherwise.
+pkill -a -x Heydot 2>/dev/null && sleep 1 || true
 rm -rf "$DEST/Heydot.app"
 cp -R "$SRC/$APP_BUILT" "$DEST/"
 ok "$DEST/Heydot.app"

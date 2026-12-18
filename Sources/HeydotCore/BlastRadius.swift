@@ -90,8 +90,11 @@ public enum BlastRadius {
             return n == 0 ? "No untracked files, so it deletes nothing right now." : "Deletes \(n.formatted()) untracked \(n == 1 ? "file" : "items"). Git can't bring them back."
         }
         if (sub == "checkout" || sub == "restore"), rest.last == "." {
-            let n = changedFiles(cwd)
-            return n == 0 ? "No uncommitted changes to lose." : "Throws away uncommitted changes to \(n.formatted()) \(n == 1 ? "file" : "files")."
+            // Only edits not yet staged, and only under this folder: that's what "." restores.
+            let files = (git(["diff", "--name-only", "--relative", "--", "."], cwd: cwd) ?? "").split(separator: "\n").map(String.init)
+            guard !files.isEmpty else { return "No unstaged changes here, so it changes nothing." }
+            let named = files.count <= 3 ? files.joined(separator: ", ") : files.prefix(2).joined(separator: ", ") + " and \(files.count - 2) more"
+            return "Throws away your unstaged changes to \(named). Git can't bring them back."
         }
         return nil
     }

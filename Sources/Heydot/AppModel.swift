@@ -93,11 +93,17 @@ final class AppModel {
         didSet {
             // Kept for Report a problem: what went wrong in this run, newest last.
             if let b = banner, b.isError, !b.hint, b != oldValue { recentErrors = Array((recentErrors + ["\(Fmt.clock(Date())) \(b.text)"]).suffix(20)) }
-            if banner != oldValue { bannerFromSettings = NSApp.keyWindow?.identifier?.rawValue.contains("Settings") == true }
+            if banner != oldValue { bannerFromSettings = Self.settingsInFront }
         }
     }
     /// Settings shows only the banners its own buttons raised.
     private(set) var bannerFromSettings = false
+
+    /// Settings is key, or is open while Heydot isn't the active app (a repair that finished after you looked away).
+    private static var settingsInFront: Bool {
+        let isSettings = { (w: NSWindow?) in w?.identifier?.rawValue.contains("Settings") == true }
+        return isSettings(NSApp.keyWindow) || NSApp.keyWindow == nil && NSApp.windows.contains { isSettings($0) && $0.isVisible }
+    }
     private(set) var retentionDays: Int
     private(set) var storage: StorageSummary?
     private(set) var approvals: [ApprovalRequest] = []
@@ -172,6 +178,7 @@ final class AppModel {
     private var approvalServer: ApprovalServer?
     /// Sessions whose plan was approved with "auto-accept edits": applied at their next edit prompt.
     private var autoAcceptEdits = Set<String>()
+    private var plansApproved: [String: Date] = [:]
     private var lastAccountFetch = Date.distantPast
     private var lastLoginLook = Date.distantPast
     private var lastBusyHere: Date?
@@ -526,7 +533,7 @@ final class AppModel {
             for s in next where s.state == .idle && before[s.sessionId].map({ $0.state != .idle }) == true { taskCounts[s.sessionId] = nil }
             // Idle again with a card still owed to the terminal: it was turned down there.
             for s in next where s.state == .idle { settleFromTranscript(s.sessionId) }
-            for (r, _) in terminalPending where !next.contains(where: { $0.sessionId == r.sessionId }) { settleFromTranscript(r.sessionId) }
+            for (r, _) in terminalPending where !next.contains(where: { $0.sessionId == r.sessionId }) { settleFromTranscript(r.sessionId, ended: true) }
             taskCounts = taskCounts.filter { id, _ in next.contains { $0.sessionId == id } }
             sendQueuedReplies()
             updateAwake()
@@ -588,7 +595,7 @@ final class AppModel {
             }
         }
         let snap = WidgetSnapshot(fiveHour: usage?.fiveHour?.percent(), weekly: usage?.weekly?.percent(), resetsAt: usage?.fiveHour?.resetsAt,
-                                  sessions: Array(sessions), updatedAt: Date())
+                                  sessions: Array(sessions))
         guard snap.sessions != lastWidget?.sessions || snap.fiveHour != lastWidget?.fiveHour || snap.weekly != lastWidget?.weekly else { return }
         // WidgetKit rations redraws per day: a new tool line alone ("Bash: npm test") waits a minute; states and limits go at once.
         let changed = snap.sessions.map(\.state) != lastWidget?.sessions.map(\.state) || snap.fiveHour.map { Int($0) } != lastWidget?.fiveHour.map { Int($0) }
@@ -850,7 +857,7 @@ final class AppModel {
         } catch let ClaudeCLI.Failure.untrusted(folder) {
             banner = Banner(text: ClaudeCLI.Failure.untrusted(folder: folder).errorDescription ?? "", isError: true,
                             actionTitle: "Open in \(TerminalApp.current.title)") { [weak self] in
-                self?.openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: ""))
+                self?.openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: ""), folder: folder)
             }
         } catch {
             banner = Banner(text: error.localizedDescription, isError: true)
@@ -864,9 +871,24 @@ final class AppModel {
             perform(s.sessionId, success: "Removed \(displayName(s)). Its history is still in Recent.") { try await $0.stop(s) }
             return
         }
-        perform(s.sessionId, success: "Stopped \(displayName(s)).", undo: { [weak self] in
-            self?.openTerminal(ClaudeCLI.ShellLine.resume(s.sessionId, cwd: s.cwd))
-        }) { try await $0.stop(s) }
+        guard let wt = ClaudeCLI.worktree(s.cwd) else {
+            perform(s.sessionId, success: "Stopped \(displayName(s)).", undo: { [weak self] in
+                self?.openTerminal(ClaudeCLI.ShellLine.resume(s.sessionId, cwd: s.cwd), folder: s.cwd)
+            }) { try await $0.stop(s) }
+            return
+        }
+        let name = displayName(s)
+        Task {
+            guard await run(s.sessionId, { try await $0.stop(s) }) else { return }
+            let removed = await Task.detached { ClaudeCLI.removeWorktreeIfClean(s.cwd) }.value
+            banner = Banner(text: removed ? "Stopped \(name) and removed its worktree. It had no changes."
+                                          : "Stopped \(name). Its worktree has changes, so it's kept in \(Fmt.shortPath(s.cwd)).",
+                            actionTitle: "Undo") { [weak self] in
+                self?.openTerminal(removed ? "cd \(ClaudeCLI.quote(wt.project)) && claude --worktree \(ClaudeCLI.quote(wt.name)) --resume \(ClaudeCLI.quote(s.sessionId))"
+                                             : ClaudeCLI.ShellLine.resume(s.sessionId, cwd: s.cwd), folder: s.cwd)
+            }
+            await refresh(history: true)
+        }
     }
 
     /// Phone on: a terminal session gets /remote-control typed into it and keeps running on the Mac.
@@ -932,19 +954,21 @@ final class AppModel {
     }
 
     func newInTerminal(folder: String, name: String, worktree: Bool = false, prompt: String = "") {
-        openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: name, worktree: worktree, prompt: prompt))
+        openTerminal(ClaudeCLI.ShellLine.new(cwd: folder, name: name, worktree: worktree, prompt: prompt), folder: folder)
     }
-    func resumeInTerminal(_ h: HistorySession) { openTerminal(ClaudeCLI.ShellLine.resume(h.sessionId, cwd: h.cwd)) }
+    func resumeInTerminal(_ h: HistorySession) { openTerminal(ClaudeCLI.ShellLine.resume(h.sessionId, cwd: h.cwd), folder: h.cwd) }
 
     func open(_ s: LiveSession) {
         Task {
             if s.kind == .interactive, let pid = s.pid, await ClaudeCLI.focusTerminal(pid: pid, cwd: s.cwd) { return }
-            openTerminal(ClaudeCLI.ShellLine.attach(s.shortId))
+            openTerminal(ClaudeCLI.ShellLine.attach(s.shortId), folder: s.cwd)
         }
     }
 
-    func openTerminal(_ line: String) {
-        do { try cli?.openInTerminal(line) } catch { banner = Banner(text: error.localizedDescription, isError: true) }
+    /// Beside the project's other sessions, when `folder` has any open in a terminal.
+    func openTerminal(_ line: String, folder: String? = nil) {
+        let near = folder.map { f in live.filter { $0.kind == .interactive && ClaudeCLI.project($0.cwd) == ClaudeCLI.project(f) }.compactMap(\.pid) } ?? []
+        do { try cli?.openInTerminal(line, near: near) } catch { banner = Banner(text: error.localizedDescription, isError: true) }
     }
 
     // MARK: Reply
@@ -1050,6 +1074,13 @@ final class AppModel {
                                       "tool_input": ["command": "echo \"hello from the hook\"", "description": "A test prompt from Heydot. Nothing runs."]]
         let input = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
         testProcess = Task {
+            // The hook is run directly below, so it would pass even with Claude Code no longer set to call it.
+            await checkHooks()
+            if missingHooks.contains("claude") || health?["error"] != nil {
+                setupTest?.reached = .failed("Claude Code isn't set up to ask Heydot. Click Repair setup.")
+                setupTest?.answered = .failed("Nothing was sent.")
+                return
+            }
             let r = try? await Subprocess.run(URL(fileURLWithPath: "/usr/bin/python3"), [hook, "permission"], input: input, timeout: 120)
             guard !Task.isCancelled else { return }
             let out = r.map { String(decoding: $0.output, as: UTF8.self) } ?? ""
@@ -1264,6 +1295,10 @@ final class AppModel {
     }
 
     private func received(_ r: ApprovalRequest) {
+        if r.kind == .plan, r.movesToTerminalAt == nil, let at = plansApproved.removeValue(forKey: r.sessionId), Date().timeIntervalSince(at) < 15 {
+            approvalServer?.answer(r.id, .planAskingEdits)
+            return
+        }
         // A plan or question asked again through the permission hook after its card already went to the terminal.
         if r.kind != .permission, r.movesToTerminalAt == nil,
            terminalPending.contains(where: { $0.request.sessionId == r.sessionId && $0.request.kind == r.kind && Date().timeIntervalSince($0.at) < 15 })
@@ -1287,7 +1322,7 @@ final class AppModel {
         notifier.approvalArrived(r, name: name)
         // Says what it wants and how to answer, so it can be answered without looking.
         let what = r.kind == .permission
-            ? "\(name) wants to \(r.toolName == "Bash" ? "run" : "use") \(r.toolName == "Bash" ? r.detail.split(separator: "\n").first.map { String($0.prefix(80)) } ?? "a command" : r.toolName)"
+            ? "\(name) wants to \(r.toolName == "Bash" ? "run" : "use") \(r.toolName == "Bash" ? r.detail.split(separator: "\n").first.map { String($0.prefix(80)) } ?? "a command" : r.toolTitle)"
             : r.kind == .plan ? "\(name) has a plan for you" : "\(name) asks: \(r.questions.first?.question ?? "a question")"
         let how = r.kind != .permission ? "" : r.risk.map { ". Risky: it \($0). Allowing it takes a click." } ?? ". Command-Return allows, Command-Delete denies."
         AccessibilityNotification.Announcement(what + how).post()
@@ -1298,6 +1333,7 @@ final class AppModel {
         case .allow(let always, let scope): r.kind == .plan ? "Approved the plan" : !always ? "Allowed" : scope == .session ? "Allowed for the session"
             : scope == .project ? "Always allowed in \(Fmt.folderTitle(r.cwd))" : "Always allowed everywhere"
         case .acceptEdits: r.kind == .plan ? "Approved, auto-accept edits" : "Auto-accepted edit"
+        case .planAskingEdits: "Approved the plan"
         case .allowDirectories: "Allowed \(r.directoryLabel ?? "the folder") for the session"
         case .deny: "Denied"
         case .denyWith(let why): "Denied: \(why)"
@@ -1310,7 +1346,7 @@ final class AppModel {
     private func logText(_ r: ApprovalRequest, _ answer: String, via: LogEntry.Via, at: Date = Date()) {
         let asked = r.kind == .question ? r.questions.map(\.question).joined(separator: " / ") : r.kind == .plan ? "Plan" : r.detail
         record(LogEntry(kind: .answer, at: at, since: r.receivedAt, sessionId: r.sessionId, name: sessionName(r.sessionId, cwd: r.cwd), cwd: r.cwd,
-                        tool: r.kind == .permission ? r.toolName : r.kind.rawValue.capitalized, asked: String(asked.prefix(300)),
+                        tool: r.kind == .permission ? r.toolTitle : r.kind.rawValue.capitalized, asked: String(asked.prefix(300)),
                         answer: answer, via: via, risk: r.risk))
     }
 
@@ -1319,7 +1355,7 @@ final class AppModel {
         if let a = activity[sid], let t = a.tool { blockedWhat[sid] = (t, a.detail ?? ""); return }
         guard let url = history.first(where: { $0.sessionId == sid })?.fileURL else { return }
         Task {
-            if let found = await Task.detached(operation: { SessionDetail.pendingTool(url) }).value, blockedSince[sid] != nil { blockedWhat[sid] = (found.tool, found.summary) }
+            if let found = await Task.detached(operation: { SessionDetail.pendingTool(url) }).value, blockedSince[sid] != nil { blockedWhat[sid] = (ApprovalRequest.title(tool: found.tool), found.summary) }
         }
     }
 
@@ -1334,7 +1370,9 @@ final class AppModel {
     func approvePlan(_ r: ApprovalRequest, acceptEdits: Bool, via: LogEntry.Via = .menu) {
         if acceptEdits { autoAcceptEdits.insert(r.sessionId) }
         // The hook only approves the plan; the edits are accepted at the next edit prompt, so the log says so here.
-        answer(r.id, acceptEdits ? .acceptEdits : .allow(always: false), via: via, send: .allow(always: false))
+        // A plain approve is asked again through the permission hook, the only one that can set the mode back to asking.
+        if !acceptEdits, r.movesToTerminalAt != nil { plansApproved[r.sessionId] = Date() }
+        answer(r.id, acceptEdits ? .acceptEdits : .allow(always: false), via: via, send: acceptEdits ? .allow(always: false) : .planAskingEdits)
     }
 
     private func handle(_ e: AgentEvent) {
@@ -1342,7 +1380,7 @@ final class AppModel {
         if let m = e.permissionMode, modes[sid] != m { modes[sid] = m }
         var a = activity[sid] ?? Activity()
         switch e.name {
-        case "PreToolUse": (a.tool, a.detail) = (e.toolName, e.toolSummary)
+        case "PreToolUse": (a.tool, a.detail) = (e.toolName.map(ApprovalRequest.title), e.toolSummary)
         case "PostToolUse":
             a.tool = nil
             for counts in [\AppModel.away, \AppModel.taskCounts] {
@@ -1413,7 +1451,7 @@ final class AppModel {
 
     /// A session that stopped or went idle owes no more: its transcript says whether each call ran or was turned down.
     /// (Tool events arrive in the background, so an idle session can be seen before the PostToolUse that ran it.)
-    private func settleFromTranscript(_ sid: String) {
+    private func settleFromTranscript(_ sid: String, ended: Bool = false) {
         let owed = terminalPending.filter { $0.request.sessionId == sid }
         guard !owed.isEmpty else { return }
         terminalPending.removeAll { $0.request.sessionId == sid }
@@ -1421,7 +1459,7 @@ final class AppModel {
         Task {
             for (r, at) in owed {
                 let found = await Task.detached { url.flatMap { SessionDetail.outcome($0, tool: r.toolName, summary: r.detail) } }.value
-                logOwed(r, at: at, ran: found?.ran, answers: found?.answers, mode: nil)
+                logOwed(r, at: at, ran: found?.ran, answers: found?.answers, mode: nil, ended: ended)
             }
         }
     }
@@ -1439,10 +1477,10 @@ final class AppModel {
     }
 
     /// A permission was settled when its card left; a question or plan only when the terminal shows an answer.
-    private func logOwed(_ r: ApprovalRequest, at owedAt: Date, ran: Bool?, answers: [String: String]?, mode: String?) {
+    private func logOwed(_ r: ApprovalRequest, at owedAt: Date, ran: Bool?, answers: [String: String]?, mode: String?, ended: Bool = false) {
         let held = r.movesToTerminalAt != nil && (r.permissionMode == "auto" || r.permissionMode == "bypassPermissions")
         let text: String = switch (r.kind, ran) {
-        case (_, nil): "Answered in the terminal"
+        case (_, nil): ended ? "Not answered (the session ended)" : "Answered in the terminal"
         case (.question, true): answers.map { a in r.questions.compactMap { a[$0.question] }.filter { !$0.isEmpty }.joined(separator: "; ") }
             .flatMap { $0.isEmpty ? nil : "\($0) (in the terminal)" } ?? "Answered in the terminal"
         case (.question, _): "Not answered (the terminal moved on)"
@@ -1505,7 +1543,7 @@ final class AppModel {
 
     func sessionName(_ sessionId: String, cwd: String) -> String {
         if sessionId == Self.testSessionId { return "Heydot" }
-        return live.first { $0.sessionId == sessionId }.map(displayName) ?? Fmt.folderTitle(cwd)
+        return live.first { $0.sessionId == sessionId }.map(displayName) ?? history.first { $0.sessionId == sessionId }?.name ?? Fmt.folderTitle(cwd)
     }
 
     // MARK: Health

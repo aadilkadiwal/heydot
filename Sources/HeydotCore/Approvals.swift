@@ -12,7 +12,6 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
 
     public let id: Int
     public let kind: Kind
-    public let pid: Int32?
     public let sessionId: String
     public let cwd: String
     public let toolName: String
@@ -63,7 +62,7 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
         }
         return ApprovalRequest(
             id: id, kind: kind,
-            pid: (o["pid"] as? NSNumber)?.int32Value, sessionId: sid, cwd: cwd, toolName: tool,
+            sessionId: sid, cwd: cwd, toolName: tool,
             detail: String(detail.prefix(maxDetail)),
             description: (input["description"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             alwaysRules: kind == .permission ? alwaysRules(p["permission_suggestions"]) : [],
@@ -97,9 +96,21 @@ public struct ApprovalRequest: Identifiable, Equatable, Sendable {
             return qs.count > 1 ? "\(q) (+\(qs.count - 1) more)" : q
         }
         if tool == "ExitPlanMode" { return "Plan" }
-        guard !input.isEmpty, let d = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "" }
-        return String(decoding: d, as: UTF8.self)
+        // Any other tool (an MCP server's, say): one "name: value" line per input, text shown as text.
+        return input.keys.sorted().map { k in
+            let v = input[k].flatMap { $0 as? String ?? (try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes]))
+                .map { String(decoding: $0, as: UTF8.self) } } ?? ""
+            return "\(k): \(v)"
+        }.joined(separator: "\n")
     }
+
+    /// "mcp__claude-artifacts__delete_artifact" reads as "delete artifact (claude-artifacts)".
+    public static func title(tool: String) -> String {
+        let parts = tool.components(separatedBy: "__")
+        guard parts.count >= 3, parts[0] == "mcp" else { return tool }
+        return "\(parts[2...].joined(separator: "__").replacingOccurrences(of: "_", with: " ")) (\(parts[1]))"
+    }
+    public var toolTitle: String { Self.title(tool: toolName) }
 
     private static func alwaysRules(_ suggestions: Any?) -> [String] {
         (suggestions as? [[String: Any]] ?? [])
@@ -219,6 +230,8 @@ public enum ApprovalAnswer: Equatable, Sendable {
     /// Question text → label; multi-select labels joined with ", ", as the terminal does.
     case answers([String: String])
     case acceptEdits
+    /// A plan approved with edits still asked one by one, as the terminal's "manually approve edits".
+    case planAskingEdits
     /// Allow, plus the folders Claude Code offered for the rest of the session.
     case allowDirectories
     case terminal
@@ -230,6 +243,7 @@ public enum ApprovalAnswer: Equatable, Sendable {
         case .deny: o = ["decision": "deny"]
         case .denyWith(let reason): o = ["decision": "deny", "message": reason]
         case .acceptEdits: o = ["decision": "allow", "mode": "acceptEdits"]
+        case .planAskingEdits: o = ["decision": "allow", "mode": "default"]
         case .allowDirectories: o = ["decision": "allow", "directories": true]
         case .answers(let a): o = ["answers": a]
         case .terminal: o = [:]

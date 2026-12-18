@@ -84,6 +84,9 @@ struct SettingsView: View {
                             BannerView(model: model).padding([.horizontal, .top], 20)
                         }
                     }
+                    // A grouped form stops widening its sections at about 700 points; the strips match them.
+                    .frame(maxWidth: 744)
+                    .frame(maxWidth: .infinity)
                     .animation(Motion.spring(reduced: reduceMotion), value: model.banner?.id)
                 }
                 .tabItem { Label(p.rawValue, systemImage: p.symbol) }
@@ -452,6 +455,8 @@ struct SettingsView: View {
             // Short enough for one line beside its label; the full rule is in the tooltip.
             LabeledContent("Anthropic's usage numbers", value: "at most every 10 minutes, when replies don't bring them")
                 .help("Asked only when this Mac hasn't had a reply in 5 minutes, or a limit just reset. Otherwise the numbers come with Claude's replies.")
+            LabeledContent("Claude Code's login renewal", value: "only when its login has expired")
+                .help("Sent to platform.claude.com with Claude Code's own refresh token, the same request Claude Code makes. The new login is saved back where Claude Code keeps it.")
             LabeledContent("Updates", value: "git fetch, when you check")
         } header: { Text("What leaves your Mac") } footer: {
             Note("Nothing else. No account, no analytics, no server of ours. Everything else Heydot shows is read from files Claude Code already writes on this Mac.")
